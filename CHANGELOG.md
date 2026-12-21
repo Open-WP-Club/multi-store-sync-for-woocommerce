@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.6.1
+
+- Recheck pending stock discrepancies in bounded daily batches and correct eligible mismatches using the primary store. Close older records after stock is verified.
+- Align the plugin settings layout with WooCommerce and remove white section backgrounds.
+
 ## 5.6.0
 
 - Weekly verification batches remote product reads and builds the catalog index and remote-only product list in one pass. Verification and preview share per-store price, stock, and product lookup rules.

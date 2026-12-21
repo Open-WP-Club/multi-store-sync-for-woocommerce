@@ -56,6 +56,7 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
         $wpdb->insert_id = 0;
         $wpdb->shouldReceive('prepare')->andReturnUsing(fn($q, ...$a) => $q . ' /*' . json_encode($a) . '*/');
         $wpdb->shouldReceive('get_row')->andReturnUsing(fn() => $this->row);
+        $wpdb->shouldReceive('query')->byDefault()->andReturn(0);
         $wpdb->shouldReceive('update')->andReturnUsing(function ($table, $data, $where, $format = null, $wformat = null) {
             $this->updates[] = compact('table', 'data', 'where', 'format', 'wformat');
             return $this->update_result;
@@ -64,13 +65,15 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
 
     private function product(array $o = []): \Mockery\MockInterface
     {
-        $o += ['variation' => false, 'manages' => true, 'status' => 'publish', 'id' => 10, 'sku' => 'SKU-1'];
+        $o += ['variation' => false, 'manages' => true, 'status' => 'publish', 'id' => 10, 'sku' => 'SKU-1', 'quantity' => 10];
         $p = \Mockery::mock('WC_Product');
         $p->shouldReceive('is_type')->with('variation')->andReturn($o['variation']);
         $p->shouldReceive('managing_stock')->andReturn($o['manages']);
         $p->shouldReceive('get_status')->andReturn($o['status']);
         $p->shouldReceive('get_id')->andReturn($o['id']);
         $p->shouldReceive('get_sku')->andReturn($o['sku']);
+        $p->shouldReceive('get_slug')->andReturn('stock-test');
+        $p->shouldReceive('get_stock_quantity')->andReturn($o['quantity']);
         return $p;
     }
 
@@ -369,6 +372,11 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
 
     public function test_verified_correction_resolves_with_status_guard_in_where_clause(): void
     {
+        global $wpdb;
+        $wpdb->shouldReceive('query')->once()->with(\Mockery::on(
+            static fn(string $sql): bool => str_contains($sql, "status = 'pending' AND (detected_at <")
+                && str_contains($sql, '["2024-01-15 12:00:00",10,"https:\\/\\/store.com","2024-01-15 12:00:00",0]')
+        ))->andReturn(3);
         $this->row['status'] = 'resolving';
         Functions\when('wc_get_product')->justReturn($this->product());
         $this->remoteReturns(['response' => ['code' => 200], 'body' => json_encode(['id' => 99, 'manage_stock' => true, 'stock_quantity' => 7])]);
@@ -549,6 +557,60 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
 
         $this->assertFalse($result['has_discrepancy']);
         $this->assertSame(0, $result['difference']);
+    }
+
+    public static function recheckProvider(): array
+    {
+        return [
+            'allocated quantity matches' => [5, true],
+            'actual quantity differs' => [10, false],
+            'stock management is disabled remotely' => [5, false, false],
+        ];
+    }
+
+    #[DataProvider('recheckProvider')]
+    public function test_daily_recheck_uses_allocated_quantity_and_only_closes_verified_pairs(
+        int $remote_stock,
+        bool $closes,
+        bool $remote_manages_stock = true
+    ): void {
+        Functions\when('wc_get_product')->justReturn($this->product());
+        Functions\when('get_post_meta')->justReturn('');
+        Functions\when('get_option')->alias(fn($n, $d = false) => match ($n) {
+            'wc_multi_store_sync_stores' => [self::STORE => $this->config([
+                'stock_allocation_rules' => ['enabled' => true, 'type' => 'percentage', 'percentage' => 50],
+            ])],
+            'wc_mss_stock_recheck_cursor' => 4,
+            default => $d,
+        });
+        Functions\expect('update_option')->once()->with('wc_mss_stock_recheck_cursor', 0, false);
+        WC_Multi_Store_Settings::clear_static_cache();
+        $reads = 0;
+        Functions\when('wp_remote_get')->alias(static function () use (&$reads, $remote_stock, $remote_manages_stock) {
+            $reads++;
+            return ['response' => ['code' => 200], 'body' => json_encode([
+                ['id' => 1, 'stock_quantity' => $remote_stock, 'manage_stock' => $remote_manages_stock],
+            ])];
+        });
+
+        global $wpdb;
+        $wpdb->shouldReceive('get_results')->once()->with(\Mockery::on(
+            static fn(string $sql): bool => str_contains($sql, 'GROUP BY product_id, normalized_url')
+                && str_contains($sql, "MAX(status = 'resolving') = 0") && str_contains($sql, '[4,25]')
+        ), ARRAY_A)->andReturn([['pending_id' => '5', 'product_id' => '10', 'normalized_url' => self::STORE]]);
+        $wpdb->shouldNotReceive('insert');
+        if ($closes) {
+            $wpdb->shouldReceive('query')->once()->with(\Mockery::on(
+                static fn(string $sql): bool => str_contains($sql, "status = 'pending' AND (detected_at <")
+                    && str_contains($sql, '12:00:00",5]')
+            ))->andReturn(3);
+        } else {
+            $wpdb->shouldNotReceive('query');
+        }
+
+        WC_Multi_Store_Stock_Verifier::recheck_pending_discrepancies();
+
+        $this->assertSame(1, $reads);
     }
 
     // ── auto_correct guards that run before anything is queued ───

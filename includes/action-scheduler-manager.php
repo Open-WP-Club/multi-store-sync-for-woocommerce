@@ -267,6 +267,9 @@ class WC_Multi_Store_Action_Scheduler_Manager {
             if (class_exists('WC_Multi_Store_Stock_Verifier')) {
                 $stock_cleaned = WC_Multi_Store_Stock_Verifier::cleanup_old_discrepancies(30);
                 $results['stock_discrepancies'] = $stock_cleaned;
+                if (!empty(WC_Multi_Store_Settings::get_settings()['enabled'])) {
+                    WC_Multi_Store_Stock_Verifier::recheck_pending_discrepancies();
+                }
             }
 
             // 6. Clean up old deletion audit logs (> 90 days)

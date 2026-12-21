@@ -8,6 +8,22 @@
     display: none !important;
 }
 
+/* Keep the plugin sections aligned with the WooCommerce settings tabs. */
+.wrap.woocommerce:has(.wc-mss-settings-content),
+.wrap.woocommerce:has(.wc-mss-settings-content) #mainform,
+.wc-mss-settings-content {
+    background: transparent;
+}
+
+.wc-mss-settings-content {
+    padding-block: 0.75rem 1.25rem;
+}
+
+.wc-mss-settings-content > .wrap {
+    margin: 0;
+    background: transparent;
+}
+
 /* Dashboard Grid */
 .wc-mss-dashboard-grid {
     display: grid;
@@ -32,8 +48,7 @@
     border: 0;
     border-radius: 0;
     box-shadow: none;
-    padding-left: 1.25rem;
-    padding-right: 1.25rem;
+    padding-inline: 0;
 }
 
 .wc-mss-page .wc-mss-store-form-header {
@@ -254,7 +269,6 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.3125rem 0.5rem;
-    background: #fff;
     border: 0.0625rem solid #e0e0e0;
     border-radius: 0.1875rem;
     cursor: pointer;
@@ -297,7 +311,6 @@
 
 /* Stores Page - Store Form */
 .wc-mss-store-form {
-    background: #fff;
     border: 0.0625rem solid #c3c4c7;
     border-radius: 0.25rem;
     margin-bottom: 1.25rem;
@@ -373,7 +386,6 @@
 }
 
 .wc-mss-attribute-mapping-page details.wc-mss-attr-map-value-group {
-    background: #fff;
     border: 1px solid #dcdcde;
     margin-bottom: 0.75rem;
     padding: 0.75rem 1rem;

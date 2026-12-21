@@ -18,11 +18,12 @@ class WC_Multi_Store_Stock_Verifier {
      *
      * @param int $product_id Main store product ID
      * @param string $store_url Remote store URL
-     * @param int $expected_stock Expected stock quantity
+     * @param int|null $expected_stock Quantity sent by sync, or null to recheck against current stock.
+     * @param int $pending_id Existing discrepancy to recheck without inserting another row.
      * @return array Verification result
      */
-    public static function verify_product_stock(int $product_id, string $store_url, int $expected_stock): array {
-        global $wpdb;
+    public static function verify_product_stock(int $product_id, string $store_url, ?int $expected_stock, int $pending_id = 0): array {
+        $started_at = current_time('mysql');
 
         $product = wc_get_product($product_id);
         if (!$product) {
@@ -75,6 +76,14 @@ class WC_Multi_Store_Stock_Verifier {
             ];
         }
 
+        $transformer = new WC_Multi_Store_Product_Transformer();
+        if ($expected_stock === null) {
+            $expected_stock = self::current_stock_for_store($product, $store_config, $transformer);
+            if ($expected_stock === null) {
+                return ['success' => true, 'skipped' => true, 'reason' => 'stock_not_managed'];
+            }
+        }
+
         // Create API client
         $api = WC_Multi_Store_API_Client::for_store($matched_url, $store_config);
 
@@ -102,7 +111,7 @@ class WC_Multi_Store_Stock_Verifier {
             $actual_stock = isset($remote_product->stock_quantity) ? intval($remote_product->stock_quantity) : null;
 
             // Check for discrepancy
-            $has_discrepancy = ($actual_stock !== $expected_stock);
+            $has_discrepancy = ($actual_stock !== $expected_stock) || ($pending_id > 0 && empty($remote_product->manage_stock));
 
             $result = [
                 'success' => true,
@@ -116,10 +125,20 @@ class WC_Multi_Store_Stock_Verifier {
                 'verified_at' => current_time('mysql'),
             ];
 
-            // Log discrepancy if found
+            if ($pending_id > 0) {
+                if ($has_discrepancy) {
+                    self::maybe_correct_pending_pair($product_id, $store_url);
+                } else {
+                    self::resolve_pending_pair($product_id, $store_url, $started_at, $pending_id);
+                }
+                return $result;
+            }
+
             if ($has_discrepancy) {
                 $discrepancy_id = self::log_discrepancy($result);
-                self::maybe_auto_correct_from_primary($discrepancy_id, $product_id, $store_url);
+                if ($discrepancy_id) {
+                    self::maybe_correct_pending_pair($product_id, $store_url);
+                }
 
                 WC_Multi_Store_Logger::write(sprintf(
                     'Stock discrepancy detected: Product #%d (SKU: %s) on %s - Expected: %d, Actual: %d, Difference: %+d',
@@ -130,6 +149,9 @@ class WC_Multi_Store_Stock_Verifier {
                     $actual_stock,
                     $actual_stock - $expected_stock
                 ), 'warning');
+            } elseif (!empty($remote_product->manage_stock)
+                && self::current_stock_for_store($product, $store_config, $transformer) === $actual_stock) {
+                self::resolve_pending_pair($product_id, $store_url, $started_at);
             }
 
             return $result;
@@ -140,6 +162,86 @@ class WC_Multi_Store_Stock_Verifier {
                 'error' => 'API Error: ' . $e->getMessage(),
             ];
         }
+    }
+
+    /** Use the sync transform so a store's allocated stock can differ from the primary total. */
+    private static function current_stock_for_store(WC_Product $product, array $store_config, WC_Multi_Store_Product_Transformer $transformer): ?int {
+        if ($product->is_type('variation') || !$product->managing_stock() || $product->get_status() !== 'publish') {
+            return null;
+        }
+
+        $stock = $product->get_stock_quantity();
+        if ($stock === null) {
+            return null;
+        }
+
+        $data = $transformer->apply_price_and_stock_rules(['stock_quantity' => $stock], $product, $store_config);
+        return isset($data['stock_quantity']) ? (int) $data['stock_quantity'] : null;
+    }
+
+    /** Recheck a bounded batch of distinct product/store pairs, including previously failed ones. */
+    public static function recheck_pending_discrepancies(): void {
+        global $wpdb;
+        $cursor_option = 'wc_mss_stock_recheck_cursor';
+        $cursor = $previous_cursor = (int) get_option($cursor_option, 0);
+        $limit = 25;
+        $table = $wpdb->prefix . 'wc_multi_store_stock_discrepancies';
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Current discrepancy state is required; the table uses the trusted prefix and fixed suffix.
+        $pairs = $wpdb->get_results($wpdb->prepare(
+            "SELECT MIN(id) AS pending_id, product_id, TRIM(TRAILING '/' FROM store_url) AS normalized_url
+             FROM {$table} WHERE status IN ('pending', 'resolving')
+             GROUP BY product_id, normalized_url
+             HAVING MIN(id) > %d AND MAX(status = 'resolving') = 0
+             ORDER BY pending_id ASC LIMIT %d",
+            $cursor, $limit
+        ), ARRAY_A);
+
+        if (!is_array($pairs)) {
+            return;
+        }
+        foreach ($pairs as $pair) {
+            $cursor = (int) $pair['pending_id'];
+            self::verify_product_stock((int) $pair['product_id'], $pair['normalized_url'], null, $cursor);
+        }
+        $next_cursor = count($pairs) < $limit ? 0 : $cursor;
+        if ($next_cursor !== $previous_cursor) {
+            update_option($cursor_option, $next_cursor, false);
+        }
+    }
+
+    /** Use the oldest open record as the correction identity shared by verification and retry. */
+    private static function maybe_correct_pending_pair(int $product_id, string $store_url): void {
+        if (!WC_Multi_Store_Settings::is_primary_authoritative()) {
+            return;
+        }
+
+        global $wpdb;
+        $table = $wpdb->prefix . 'wc_multi_store_stock_discrepancies';
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Use current discrepancy state to keep one automatic correction in flight per pair.
+        $id = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT MIN(id) FROM {$table} WHERE product_id = %d
+             AND TRIM(TRAILING '/' FROM store_url) = %s AND status IN ('pending', 'resolving')
+             HAVING MAX(status = 'resolving') = 0",
+            $product_id, untrailingslashit($store_url)
+        ));
+        self::maybe_auto_correct_from_primary($id, $product_id, $store_url);
+    }
+
+    /** Close pending records covered by this check and leave newer observations open. */
+    private static function resolve_pending_pair(int $product_id, string $store_url, string $started_at, int $verified_id = 0): void {
+        global $wpdb;
+        $table = $wpdb->prefix . 'wc_multi_store_stock_discrepancies';
+        $store_url = untrailingslashit($store_url);
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Update current discrepancy state; the table uses the trusted prefix and fixed suffix.
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET status = 'resolved', resolved_at = %s
+             WHERE product_id = %d AND TRIM(TRAILING '/' FROM store_url) = %s
+             AND status = 'pending' AND (detected_at < %s OR id = %d)",
+            current_time('mysql'), $product_id, $store_url, $started_at, $verified_id
+        ));
     }
 
     /** Corrections tried per product and store before a human has to look (per 24 hours). */
@@ -444,6 +546,7 @@ class WC_Multi_Store_Stock_Verifier {
             return ['success' => false, 'message' => 'Stock correction store is inactive or product is excluded'];
         }
 
+        $started_at = current_time('mysql');
         $result = $engine->sync_product_to_store($product, $store_url, $store_config, 'quantity', 'discrepancy_correction');
         if (empty($result['success']) || !empty($result['skipped'])) {
             return ['success' => false, 'message' => $result['message'] ?? 'Stock correction did not run'];
@@ -463,6 +566,9 @@ class WC_Multi_Store_Stock_Verifier {
         $updated = $wpdb->update($table,
             ['status' => 'resolved', 'resolved_at' => current_time('mysql')],
             ['id' => $id, 'status' => $discrepancy['status']], ['%s', '%s'], ['%d', '%s']);
+        if ($updated === 1) {
+            self::resolve_pending_pair($product_id, $store_url, $started_at);
+        }
         return $updated !== 1
             ? ['success' => false, 'message' => 'Verified stock, but could not save discrepancy status']
             : ['success' => true, 'message' => 'Stock correction verified'];

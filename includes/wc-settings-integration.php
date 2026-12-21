@@ -137,7 +137,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         require_once WC_MSS_PLUGIN_DIR . 'includes/admin-list-table.php';
         WC_Multi_Store_Admin_List_Table::process_bulk_action((string) $current_section);
 
-        // Output sections
+        echo '<div class="wc-mss-settings-content">';
         match ($current_section) {
             ''                    => $this->output_dashboard(),
             'stores'              => $this->output_stores(),
@@ -158,6 +158,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             'logs'                => $this->output_logs(),
             default               => $this->output_dashboard(),
         };
+        echo '</div>';
     }
 
     /**

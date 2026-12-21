@@ -235,7 +235,7 @@ class PrimaryWinsModeTest extends WC_Multi_Store_TestCase
         $this->assertFalse($counted, 'The attempt counter must not keep growing past the cap');
     }
 
-    public function test_stock_discrepancy_queues_a_correction_and_counts_the_attempt(): void
+    public function test_stock_discrepancy_queues_the_oldest_open_record_for_the_pair(): void
     {
         $this->primary(true);
         $counter = [];
@@ -258,7 +258,13 @@ class PrimaryWinsModeTest extends WC_Multi_Store_TestCase
             ['id' => 7, 'product_id' => 10, 'store_url' => 'https://store1.com', 'status' => 'pending'],
             null
         );
-        $wpdb->shouldReceive('get_var')->andReturn('1');
+        $wpdb->shouldReceive('get_var')->once()->with(\Mockery::on(
+            static fn(string $sql): bool => str_contains($sql, 'SELECT MIN(id)')
+                && str_contains($sql, "HAVING MAX(status = 'resolving') = 0")
+        ))->andReturn('7');
+        $wpdb->shouldReceive('get_var')->with(\Mockery::on(
+            static fn(string $sql): bool => str_contains($sql, 'GET_LOCK') || str_contains($sql, 'RELEASE_LOCK')
+        ))->andReturn('1');
         $queued = null;
         $wpdb->shouldReceive('insert')->andReturnUsing(function ($table, $data) use (&$queued) {
             $queued = $data;
@@ -267,7 +273,8 @@ class PrimaryWinsModeTest extends WC_Multi_Store_TestCase
         $wpdb->shouldReceive('update')->andReturn(1);
         $this->options['wc_multi_store_sync_stores'] = ['https://store1.com' => ['status' => 'active', 'consumer_key' => 'k', 'consumer_secret' => 's']];
 
-        $this->assertTrue($this->autoCorrect(7));
+        (new ReflectionMethod(WC_Multi_Store_Stock_Verifier::class, 'maybe_correct_pending_pair'))
+            ->invoke(null, 10, 'https://store1.com/');
 
         $this->assertSame('stock_correction', $queued['sync_type']);
         $this->assertSame(10, $queued['product_id']);
