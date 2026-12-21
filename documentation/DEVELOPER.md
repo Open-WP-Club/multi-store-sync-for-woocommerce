@@ -49,7 +49,7 @@ wc-multi-store-sync/
 │       └── admin-scripts.js
 ```
 
-Log files live outside the plugin folder entirely, in `wp-content/uploads/wc-mss-logs/sync.log` — see [Debugging](#debugging) below. For the full, audited file listing see `.claude.md` in the repo root.
+The plugin writes to WooCommerce's logger. See [Debugging](#debugging) for the log source and where to find it.
 
 ### Design Patterns
 
@@ -643,18 +643,20 @@ function alert_on_permanent_failure($queue_item) {
 ## Development Setup
 
 ### Requirements
-- PHP 8.5+ for Composer development dependencies and PHPUnit; production installations require PHP 8.3+ with `composer install --no-dev`.
+- PHP 8.5 and Node.js 22 are the versions used by the development checks in CI.
+- Production installations require PHP 8.3 or later. Use `composer install --no-dev --optimize-autoloader` when preparing a production copy from source.
 - WordPress 5.8+
 - WooCommerce 6.0+
-- Composer (required — used for both the runtime `psr/log` dependency and the dev/test toolchain)
+- Composer 2 for PHP dependencies and npm for the JavaScript tests and chart build.
 
 ### Local Development
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/MrGKanev/WooCommerce-API-Product-Sync-with-Multiple-WooCommerce-Stores.git wc-multi-store-sync
+   git clone https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce.git wc-multi-store-sync
    cd wc-multi-store-sync
    composer install
+   npm ci
    ```
 
 2. **Install in WordPress**
@@ -677,11 +679,11 @@ define('WP_DEBUG_LOG', true);
 define('WP_DEBUG_DISPLAY', false);
 ```
 
-The plugin logs continuously (no separate debug-mode toggle) to `wp-content/uploads/wc-mss-logs/sync.log` (via `wp_upload_dir()`, not inside the plugin folder). The **Multi-Store Sync > Logs** admin page reads from the same file and supports search/filtering.
+Plugin events are recorded through the WooCommerce logger under the `wc-multi-store-sync` source. View them in **WooCommerce > Status > Logs**. The plugin's **Logs** tab also reads the WooCommerce log files when file-based logging is used.
 
 ### Testing
 
-The plugin ships with a full PHPUnit test suite (2000+ tests) using Brain Monkey/Mockery to mock WordPress/WooCommerce — no WordPress installation is needed to run it.
+The PHPUnit suite uses Brain Monkey and Mockery to run against WordPress and WooCommerce stubs. It runs without a local WordPress installation.
 
 ```bash
 composer install
@@ -692,11 +694,17 @@ composer test
 
 # Run a single test file or filter by name
 vendor/bin/phpunit --filter ApiClientTest
+
+composer phpstan
+composer phpcs
+npm test
 ```
 
 See `tests/php/bootstrap.php` for the WordPress/WooCommerce function stubs available to tests, and `phpunit.xml.dist` for suite configuration.
 
-Production integration tests use disposable Docker containers for two WooCommerce stores, MariaDB, an HTTP fixture and optional Redis. The runner builds an isolated `--no-dev` vendor directory, leaving local development dependencies intact. Docker and Composer are required on the host.
+After changing Chart.js, esbuild, or `build-src/chart-entry.js`, run `npm run build:chart` and commit the regenerated `admin/js/vendor/chart.min.js` with the dependency changes. Releases ship this bundle.
+
+Production integration tests use disposable Docker containers for two WooCommerce stores, MariaDB, an HTTP fixture and optional Redis. The runner stages a separate plugin directory with `--no-dev` dependencies and mounts it read-only in each WordPress container. Docker Compose and Composer 2 are required on the host.
 
 ```bash
 # Runtime minimum, native WordPress request-local cache
@@ -706,7 +714,7 @@ WC_MSS_PHP_VERSION=8.3 WC_MSS_CACHE_MODE=none bash tests/integration/run.sh
 WC_MSS_PHP_VERSION=8.5 WC_MSS_CACHE_MODE=redis bash tests/integration/run.sh
 ```
 
-Run these integration scenarios locally, selecting PHP 8.3/8.4/8.5 and cache mode `none`/`redis` with the environment variables above. Scenarios exercise remote create/update/delete, scheduled callbacks, durable stock receipts, concurrent deliveries from separate PHP processes, rate limits across processes, HTTP redirects, and upgrade migration of archives and legacy download settings.
+GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache. The scenarios cover two-store sync, scheduled callbacks, propagation retries after a partial webhook enqueue, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
 
 ---
 

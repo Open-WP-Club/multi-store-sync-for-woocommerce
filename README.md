@@ -8,12 +8,13 @@ One-way product/stock sync from a main WooCommerce store to any number of remote
 
 ## Requirements
 
-WordPress 5.8+, WooCommerce 6.0+, PHP 8.3+, HTTPS. Local production integration tests cover PHP 8.3, 8.4 and 8.5, with and without Redis. The development test toolchain requires PHP 8.5+.
+WordPress 5.8+, WooCommerce 6.0+, PHP 8.3+, and HTTPS. GitHub Actions runs the production integration suite on PHP 8.3. The local Docker runner also supports PHP 8.4 and 8.5 and optional Redis. For the development toolchain, see the [Developer Guide](documentation/DEVELOPER.md#development-setup).
 
 ## Install
 
+Download the plugin ZIP from [GitHub Releases](https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/releases) and install it through **Plugins > Add New > Upload Plugin**. To activate an extracted release using WP-CLI:
+
 ```bash
-cd wp-content/plugins/
 wp plugin activate wc-multi-store-sync
 ```
 

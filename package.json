@@ -1,29 +1,24 @@
 {
-  "name": "woocommerce-api-product-sync-with-multiple-woocommerce-stores",
+  "name": "multi-store-sync-for-woocommerce",
   "version": "5.5.0",
-  "description": "**Professional multi-store product synchronization for WooCommerce**",
-  "main": "index.js",
-  "directories": {
-    "test": "tests"
-  },
+  "private": true,
+  "description": "Browser asset build and JavaScript tests for Multi-Store Sync for WooCommerce",
   "scripts": {
     "build:chart": "esbuild build-src/chart-entry.js --bundle --minify --outfile=admin/js/vendor/chart.min.js",
     "test": "node --test"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MrGKanev/WooCommerce-API-Product-Sync-with-Multiple-WooCommerce-Stores.git"
+    "url": "git+https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce.git"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "license": "GPL-3.0-or-later",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/MrGKanev/WooCommerce-API-Product-Sync-with-Multiple-WooCommerce-Stores/issues"
+    "url": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/issues"
   },
-  "homepage": "https://github.com/MrGKanev/WooCommerce-API-Product-Sync-with-Multiple-WooCommerce-Stores#readme",
+  "homepage": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce#readme",
   "dependencies": {
-    "chart.js": "^4.6.1"
+    "chart.js": "^4.6.3"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

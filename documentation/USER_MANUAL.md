@@ -263,12 +263,11 @@ Prevent specific products from syncing to a store based on categories or tags.
 1. Navigate to **Dashboard**
 2. Click **"Force Full Sync"** button
 3. Confirm action
-4. All products queued for syncing
+4. The plugin schedules the first catalog batch and reports if scheduling fails.
 
 **Effect:**
-- Every product in your catalog queued
-- Can take significant time for large catalogs
-- Monitor progress in Queue Status
+- Published products are checked in batches and queue requests are added for eligible stores.
+- For large catalogs, follow the number of products checked and the number of accepted product-store requests in **Logs**. Follow execution in **Queue Status**.
 
 ### Understanding Sync Types
 
@@ -939,8 +938,8 @@ Navigate to **Multi-Store Sync > Settings > Deletions**.
 
 Each entry shows:
 - Product name, SKU, and categories at time of deletion
-- Which child store the deletion was sent to
-- Timestamp and status (completed / failed)
+- Which child stores were targeted
+- Timestamp and overall status. The audit stays pending while a targeted store still has work in progress or a retry scheduled.
 - Variation data for variable products
 
 **Use case:** Compliance, accidental deletion recovery (you can see what was deleted and re-create it).
@@ -971,6 +970,8 @@ Navigate to **Multi-Store Sync > Settings > Webhook Logs** to see all incoming e
 - Filter by type, status, store, or date range
 - View full payload for debugging
 - Export to CSV
+
+**Stock sync queued** records accepted queue requests. If an order's propagation is still pending, the queue runner retries the outstanding stores while sync is enabled. The order's original stock deduction is recorded separately.
 
 ---
 
@@ -1022,7 +1023,7 @@ Turn on **Settings > Primary Site Wins** to make the main store the single sourc
 
 - **Conflicts** are resolved automatically: the next sync overwrites the remote edit with the main store's data, and the conflict is closed as `auto_overwrite` once that sync succeeds. Conflicts already waiting are queued for overwrite when you turn the option on. The "block on conflict" action is ignored.
 - **Stock discrepancies** found by stock verification are corrected from the main store automatically, at most 3 times per product and store per day. If the remote keeps disagreeing (for example a plugin rewrites its stock), the discrepancy stays pending for you to look at.
-- **Weekly Verification** always auto-corrects what it finds, within the configured Auto-Correct Limit.
+- **Weekly Verification** queues corrections after a complete run, within the configured Auto-Correct Limit. A partial run reports which batches were missed and skips auto-correction.
 
 Removing remote products that no longer exist on the main store is deliberately **not** part of this option. Use the Orphan Cleanup auto-trash setting for that.
 

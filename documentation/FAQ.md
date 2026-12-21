@@ -510,5 +510,4 @@ See [Developer Documentation](DEVELOPER.md) for contribution guidelines.
 - **Problems**: See [Troubleshooting Guide](TROUBLESHOOTING.md)
 - **Development**: See [Developer Documentation](DEVELOPER.md)
 
-**Contact:**
-- GitHub: https://github.com/MrGKanev/WooCommerce-Multi-Store-Sync
+Report issues through [GitHub Issues](https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/issues).

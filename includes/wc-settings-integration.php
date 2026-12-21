@@ -101,40 +101,38 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
     public function output(): void {
         global $current_section;
 
-        // Handle form submissions. check_admin_referer() dies via wp_nonce_ays()
-        // on an invalid nonce (outside DOING_AJAX), so at most one arm's handler
-        // ever runs per request in practice — match(true) short-circuiting on
-        // the first true arm is behaviorally the same as the previous sequential
-        // if-blocks for every real request (each form posts only its own key).
-        match (true) {
-            $current_section === 'stores' && isset($_POST['wc_mss_add_store']) && check_admin_referer('wc_mss_add_store')
-                => $this->handle_add_store(),
-            $current_section === 'stores' && isset($_POST['wc_mss_update_store']) && check_admin_referer('wc_mss_update_store')
-                => $this->handle_update_store(),
-            $current_section === 'stores' && isset($_POST['wc_mss_delete_store']) && check_admin_referer('wc_mss_delete_store')
-                => $this->handle_delete_store(),
-            $current_section === 'settings' && isset($_POST['wc_mss_save_settings']) && check_admin_referer('wc_mss_save_settings')
-                => $this->handle_save_settings(),
-            $current_section === 'weekly-verification' && isset($_POST['wc_mss_save_weekly_verification']) && check_admin_referer('wc_mss_save_weekly_verification')
-                => $this->handle_save_weekly_verification(),
-            $current_section === 'weekly-verification' && isset($_POST['wc_mss_run_verification_now']) && check_admin_referer('wc_mss_run_verification_now')
-                => $this->handle_run_verification_now(),
-            $current_section === '' && isset($_POST['wc_mss_reschedule_actions']) && check_admin_referer('wc_mss_reschedule_actions')
-                => $this->handle_reschedule_actions(),
-            $current_section === '' && isset($_POST['wc_mss_run_verification_now']) && check_admin_referer('wc_mss_run_verification_now')
-                => $this->handle_run_verification_now(),
-            $current_section === 'queue' && isset($_POST['wc_mss_clear_pending_queue']) && check_admin_referer('wc_mss_clear_pending_queue')
-                => $this->handle_clear_queue('pending'),
-            $current_section === 'queue' && isset($_POST['wc_mss_clear_completed_queue']) && check_admin_referer('wc_mss_clear_completed_queue')
-                => $this->handle_clear_queue('completed'),
-            $current_section === 'queue' && isset($_POST['wc_mss_clear_failed_queue']) && check_admin_referer('wc_mss_clear_failed_queue')
-                => $this->handle_clear_queue('failed'),
-            $current_section === 'queue' && isset($_POST['wc_mss_reset_stuck_queue']) && check_admin_referer('wc_mss_reset_stuck_queue')
-                => $this->handle_reset_stuck_queue(),
-            $current_section === 'queue' && isset($_POST['wc_mss_retry_failed_queue']) && check_admin_referer('wc_mss_retry_failed_queue')
-                => $this->handle_retry_failed_queue(),
-            default => null,
+        // Match only the forms owned by the current section, in submission priority order.
+        $forms = match ($current_section) {
+            'stores' => [
+                'wc_mss_add_store' => $this->handle_add_store(...),
+                'wc_mss_update_store' => $this->handle_update_store(...),
+                'wc_mss_delete_store' => $this->handle_delete_store(...),
+            ],
+            'settings' => ['wc_mss_save_settings' => $this->handle_save_settings(...)],
+            'weekly-verification' => [
+                'wc_mss_save_weekly_verification' => $this->handle_save_weekly_verification(...),
+                'wc_mss_run_verification_now' => $this->handle_run_verification_now(...),
+            ],
+            '' => [
+                'wc_mss_reschedule_actions' => $this->handle_reschedule_actions(...),
+                'wc_mss_run_verification_now' => $this->handle_run_verification_now(...),
+            ],
+            'queue' => [
+                'wc_mss_clear_pending_queue' => fn () => $this->handle_clear_queue('pending'),
+                'wc_mss_clear_completed_queue' => fn () => $this->handle_clear_queue('completed'),
+                'wc_mss_clear_failed_queue' => fn () => $this->handle_clear_queue('failed'),
+                'wc_mss_reset_stuck_queue' => $this->handle_reset_stuck_queue(...),
+                'wc_mss_retry_failed_queue' => $this->handle_retry_failed_queue(...),
+            ],
+            default => [],
         };
+        foreach ($forms as $action => $handler) {
+            if (isset($_POST[$action])) {
+                check_admin_referer($action);
+                $handler();
+                break;
+            }
+        }
 
         require_once WC_MSS_PLUGIN_DIR . 'includes/admin-list-table.php';
         WC_Multi_Store_Admin_List_Table::process_bulk_action((string) $current_section);
@@ -270,7 +268,8 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         }
 
         // Handle clear API usage data
-        if (isset($_POST['wc_mss_clear_api_usage']) && check_admin_referer('wc_mss_clear_api_usage')) {
+        if (isset($_POST['wc_mss_clear_api_usage'])) {
+            check_admin_referer('wc_mss_clear_api_usage');
             $result = WC_Multi_Store_API_Usage_Tracker::clear_all_data();
             if ($result !== false) {
                 WC_Admin_Settings::add_message(__('API usage data cleared successfully.', 'multi-store-sync-for-woocommerce'));
@@ -355,7 +354,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         include WC_MSS_PLUGIN_DIR . 'admin/views/weekly-verification.php';
     }
 
-    // PHPCS cannot follow output()'s match arms into these private handlers.
+    // PHPCS cannot follow output()'s form dispatch into these private handlers.
     // Each state-changing form is gated there by its action-specific check_admin_referer().
     // phpcs:disable WordPress.Security.NonceVerification.Missing
 

@@ -55,12 +55,6 @@ parameters:
 			path: includes/class-admin-ajax.php
 
 		-
-			message: '#^Parameter \#1 \$text of function esc_attr expects string, int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/class-admin-ajax.php
-
-		-
 			message: '#^Unreachable statement \- code above always terminates\.$#'
 			identifier: deadCode.unreachable
 			count: 22
@@ -151,24 +145,6 @@ parameters:
 			path: includes/email-notifications.php
 
 		-
-			message: '#^Parameter \#1 \$text of function esc_html expects string, float given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/email-notifications.php
-
-		-
-			message: '#^Parameter \#1 \$text of function esc_html expects string, int given\.$#'
-			identifier: argument.type
-			count: 4
-			path: includes/email-notifications.php
-
-		-
-			message: '#^Parameter \#1 \$text of function esc_html expects string, int\<min, \-1\>\|int\<1, max\> given\.$#'
-			identifier: argument.type
-			count: 1
-			path: includes/email-notifications.php
-
-		-
 			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
 			identifier: function.alreadyNarrowedType
 			count: 1
@@ -227,12 +203,6 @@ parameters:
 			identifier: function.alreadyNarrowedType
 			count: 1
 			path: includes/pricing-rules.php
-
-		-
-			message: '#^Parameter \#1 \$text of function esc_attr expects string, int given\.$#'
-			identifier: argument.type
-			count: 4
-			path: includes/product-edit.php
 
 		-
 			message: '#^Unreachable statement \- code above always terminates\.$#'

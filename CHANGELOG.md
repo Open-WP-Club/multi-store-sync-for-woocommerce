@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- The queue preserves wider sync requests when an existing item is claimed concurrently. Deletion audits track outcomes per store, and weekly auto-correction counts products with accepted queue requests.
+- Webhook propagation retries failed store enqueues without deducting stock again. Force Sync and async verification handle Action Scheduler failures when starting or creating follow-up batches.
+- Database upgrades verify the schema before recording the new version and preserve legacy conflict data until it has been copied successfully.
+- Updated Chart.js to 4.6.3 and rebuilt the browser bundle. Updated PHPUnit to 13.5.4, PHPStan to 2.4.0, WP-CLI stubs to 3.0.0, and other compatible development dependencies.
+- Added the PHP 8.3 Docker integration suite to GitHub Actions.
+
 ## 5.5.0 — 2026-11-11
 
 - Dependencies: updated Chart.js to 4.6.1 and rebuilt the bundled chart asset.

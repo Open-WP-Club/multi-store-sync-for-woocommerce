@@ -806,9 +806,11 @@ The scan makes paginated API calls to fetch all remote products. For very large 
 
 ## Order Webhooks Awaiting Reconciliation
 
-If an order webhook returns `order_processing_pending` or `order_processing_interrupted`, review the WooCommerce logs and reconcile the affected order against the main store's stock before retrying it. An interrupted operation can have changed stock even when its response failed.
+An HTTP 202 response with `propagation_pending` means stock was deducted and the plugin saved work that still needs to be queued. The recurring queue runner retries outstanding stores when sync is enabled. A delivery of the same order can also retry propagation without deducting stock again. Check the webhook logs for **Stock sync queued** events.
 
-Order receipts are kept permanently, separately from the object cache. Completed orders reduce stock once even when another configured status is received. A pending receipt requires an administrator to verify the actual stock changes before resetting it; clearing caches will not reset it. Keep completed receipts when performing routine cleanup.
+For `order_processing_pending`, `order_processing_interrupted`, or `stock_propagation_not_saved`, review the WooCommerce logs and reconcile the affected order against the main store's stock. An interrupted operation can have changed stock even when its response failed.
+
+Order receipts are stored in the database. Completed orders reduce stock once even when a different configured status is received. Keep completed receipts during routine cleanup.
 
 ## Additional Resources
 

@@ -84,7 +84,7 @@ Before installing any plugin, it's good practice to:
 ### Method 1: Manual Installation (Recommended)
 
 #### Step 1: Download the Plugin
-1. Download the latest version of the plugin ZIP file
+1. Download the built plugin ZIP from [GitHub Releases](https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/releases).
 2. Extract the ZIP file to your computer
 3. The extracted folder should be named `wc-multi-store-sync`
 
@@ -98,6 +98,7 @@ Before installing any plugin, it's good practice to:
    ├── wc-multi-store-sync.php
    ├── includes/
    ├── admin/
+   ├── vendor/
    └── ...
    ```
 
@@ -110,8 +111,6 @@ chmod 644 /wp-content/plugins/wc-multi-store-sync/*.php
 # Directories should be readable and executable
 chmod 755 /wp-content/plugins/wc-multi-store-sync/
 
-# Logs directory needs write permissions
-chmod 755 /wp-content/plugins/wc-multi-store-sync/assets/logs/
 ```
 
 #### Step 4: Activate the Plugin
@@ -123,8 +122,8 @@ chmod 755 /wp-content/plugins/wc-multi-store-sync/assets/logs/
 ### Method 2: WordPress Admin Upload
 
 #### Step 1: Prepare the ZIP File
-1. Download the plugin ZIP file
-2. Ensure it's named `wc-multi-store-sync.zip`
+1. Download the built plugin ZIP from [GitHub Releases](https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/releases).
+2. Keep the downloaded archive ready for upload.
 
 #### Step 2: Upload via Admin
 1. Log in to WordPress admin
@@ -265,8 +264,8 @@ wc_multi_store_sync_scheduled        2024-01-15 10:15:00    15 minutes
 **Using Plugin (Dashboard):**
 1. Navigate to **Multi-Store Sync > Dashboard**
 2. Check "Cron Status" section:
-   - ✅ Queue Processing: Scheduled (every 5 minutes)
-   - ✅ Scheduled Sync: Scheduled (every 15 minutes)
+   - Queue processing is scheduled to run every minute.
+   - If scheduled sync is enabled, verify its configured interval.
 
 #### 5. Test Manual Sync
 
@@ -280,17 +279,7 @@ Test with a single product:
 
 #### 6. File Permissions
 
-Verify the logs directory is writable:
-
-```bash
-ls -la /wp-content/plugins/wc-multi-store-sync/assets/logs/
-```
-
-Should show:
-```
-drwxr-xr-x  2 www-data www-data  4096 Jan 15 10:00 .
--rw-r--r--  1 www-data www-data  1234 Jan 15 10:00 sync-2024-01-15.log
-```
+For file-based WooCommerce logging, verify that the PHP process can write to the WooCommerce log directory. Check **WooCommerce > Status > Logs** for the `wc-multi-store-sync` source after a test sync.
 
 ---
 
@@ -550,25 +539,7 @@ memory_limit = 256M
 
 **Solutions:**
 
-**Fix permissions:**
-```bash
-# Make logs directory writable
-chmod 755 /wp-content/plugins/wc-multi-store-sync/assets/logs/
-
-# Set correct ownership
-chown www-data:www-data /wp-content/plugins/wc-multi-store-sync/assets/logs/
-```
-
-**Check parent directory:**
-```bash
-# Parent must be executable
-chmod 755 /wp-content/plugins/wc-multi-store-sync/assets/
-```
-
-**Verify with:**
-```bash
-ls -la /wp-content/plugins/wc-multi-store-sync/assets/
-```
+Check the configured WooCommerce log storage. For file-based logging, make sure the PHP process can reach the parent directories and write to the WooCommerce log directory. Run a test sync, then look for the `wc-multi-store-sync` source under **WooCommerce > Status > Logs**.
 
 ---
 
