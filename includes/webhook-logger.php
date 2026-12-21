@@ -226,35 +226,6 @@ class WC_Multi_Store_Webhook_Logger {
     }
 
     /**
-     * Log stock sync to remote stores
-     *
-     * @param int $product_id Local product ID
-     * @param string $sku Product SKU
-     * @param int $stock_quantity Current stock
-     * @param string $originating_store Store that triggered the sync
-     * @return int|false
-     */
-    public static function log_stock_synced(
-        int $product_id,
-        string $sku,
-        int $stock_quantity,
-        string $originating_store
-    ): int|false {
-        return self::log(WC_Multi_Store_Webhook_Log_Type::STOCK_SYNCED->value, [
-            'product_id' => $product_id,
-            'product_sku' => $sku,
-            'new_stock' => $stock_quantity,
-            'change_reason' => sprintf(
-                /* translators: 1: stock quantity, 2: store hostname */
-                __('Stock (%1$d units) synced to all stores after order from %2$s', 'multi-store-sync-for-woocommerce'),
-                $stock_quantity,
-                parse_url($originating_store, PHP_URL_HOST)
-            ),
-            'status' => 'success',
-        ]);
-    }
-
-    /**
      * Log authentication failure
      *
      * @param string $reason Reason for failure

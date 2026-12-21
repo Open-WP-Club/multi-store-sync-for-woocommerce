@@ -142,9 +142,6 @@ $api->stream_products($params, function (array $page) { /* ... */ }, $max_pages)
 ```php
 // Get product variations
 $variations = $api->get_product_variations($product_id, $params);
-
-// Create variation
-$result = $api->create_product_variation($product_id, $data);
 ```
 
 **Category/Tag Methods:**

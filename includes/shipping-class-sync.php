@@ -226,13 +226,6 @@ class WC_Multi_Store_Shipping_Class_Sync {
     }
 
     /**
-     * Delete a shipping class from all remote stores
-     */
-    public function delete_shipping_class_from_all_stores(WP_Term $term): array {
-        return $this->delete_shipping_class_from_all_stores_by_data($term->name, $term->slug);
-    }
-
-    /**
      * Delete a shipping class from all remote stores by name/slug alone —
      * used by the Action Scheduler callback, where the local WP_Term is
      * already gone by the time the job runs (see on_shipping_class_deleted()).

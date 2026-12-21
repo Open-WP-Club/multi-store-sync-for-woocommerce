@@ -25,6 +25,8 @@ if (!class_exists('WP_Term')) {
 
 class AdminAjaxHandlerWrapperTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Captures_Output;
+
     /** @var array{success: ?bool, data: mixed} */
     private array $response = ['success' => null, 'data' => null];
 
@@ -90,17 +92,6 @@ class AdminAjaxHandlerWrapperTest extends WC_Multi_Store_TestCase
         $term->term_id = $id;
         $term->name = $name;
         return $term;
-    }
-
-    private function capture(callable $fn): string
-    {
-        ob_start();
-        try {
-            $fn();
-        } finally {
-            $html = (string) ob_get_clean();
-        }
-        return $html;
     }
 
     // ─── run_ajax_handler ──────────────────────────

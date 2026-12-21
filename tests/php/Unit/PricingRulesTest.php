@@ -287,25 +287,6 @@ class PricingRulesTest extends WC_Multi_Store_TestCase
     }
 
     /**
-     * Test price preview functionality
-     */
-    public function test_preview_price(): void
-    {
-        $pricing_rules = [
-            'enabled' => true,
-            'type' => 'percentage',
-            'percentage' => 20,
-        ];
-
-        $preview = WC_Multi_Store_Pricing_Rules::preview_price(100.00, $pricing_rules);
-
-        $this->assertEquals('100.00', $preview['original']);
-        $this->assertEquals('120.00', $preview['adjusted']);
-        $this->assertEquals('20.00', $preview['difference']);
-        $this->assertEquals(20, $preview['difference_percentage']);
-    }
-
-    /**
      * Test zero percentage doesn't modify prices
      */
     public function test_zero_percentage_no_change(): void

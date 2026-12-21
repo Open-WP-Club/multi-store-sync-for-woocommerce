@@ -13,6 +13,8 @@ use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
 class BulkActionsTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Queue_Manager;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -270,16 +272,6 @@ class BulkActionsTest extends WC_Multi_Store_TestCase
 
         // Unknown mss_ action passes nonce check but falls through switch
         $this->assertEquals('https://example.com/admin', $result);
-    }
-
-    // ── precise queue interaction ────────────────────────────────
-
-    private function mockQueueManager(): \Mockery\MockInterface
-    {
-        $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
-        WC_Multi_Store_Sync::instance()->queue_manager = $queue;
-
-        return $queue;
     }
 
     public static function syncActionProvider(): array

@@ -10,6 +10,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class AdminListTableViewTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Captures_Output;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -55,17 +57,6 @@ class AdminListTableViewTest extends WC_Multi_Store_TestCase
                 return $this->get_bulk_actions();
             }
         };
-    }
-
-    private function capture(callable $fn): string
-    {
-        ob_start();
-        try {
-            $fn();
-        } finally {
-            $html = (string) ob_get_clean();
-        }
-        return $html;
     }
 
     // ─── actions_for ───────────────────────────────

@@ -449,29 +449,6 @@ class ApiClientTest extends WC_Multi_Store_TestCase
     }
 
     /**
-     * Test create_product_variation
-     */
-    public function test_create_product_variation(): void
-    {
-        $api_client = new WC_Multi_Store_API_Client(
-            $this->store_url,
-            $this->consumer_key,
-            $this->consumer_secret
-        );
-
-        Functions\expect('wp_remote_post')
-            ->once()
-            ->andReturn(array(
-                'response' => array('code' => 201),
-                'body' => json_encode(array('id' => 456, 'sku' => 'VAR-NEW')),
-            ));
-
-        $result = $api_client->create_product_variation(123, array('sku' => 'VAR-NEW'));
-
-        $this->assertEquals(456, $result['id']);
-    }
-
-    /**
      * Test API returns WP_Error on 401 unauthorized
      */
     public function test_handles_401_unauthorized(): void

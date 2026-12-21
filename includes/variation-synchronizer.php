@@ -359,28 +359,4 @@ class WC_Multi_Store_Variation_Synchronizer {
             }
         }
     }
-
-    /**
-     * Find remote parent product ID by searching for the parent product
-     *
-     * @param WC_Multi_Store_API_Client $api API client
-     * @param WC_Product $parent_product Parent product object
-     * @param string $match_by Match by 'sku' or 'slug'
-     * @return int|null Remote parent product ID or null if not found
-     */
-    public function find_remote_parent_id(WC_Multi_Store_API_Client $api, WC_Product $parent_product, string $match_by = 'sku'): ?int {
-        $search_value = ($match_by === 'sku') ? $parent_product->get_sku() : $parent_product->get_slug();
-
-        if (empty($search_value)) {
-            return null;
-        }
-
-        $result = $api->get_products($search_value, $match_by);
-
-        if (is_wp_error($result) || empty($result)) {
-            return null;
-        }
-
-        return $result[0]['id'];
-    }
 }

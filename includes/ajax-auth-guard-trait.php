@@ -29,4 +29,28 @@ trait WC_Multi_Store_Ajax_Auth_Guard {
 
         return true;
     }
+
+    /**
+     * AJAX on/off toggle for features that keep an 'enabled' flag in their own option.
+     *
+     * @param string $option Option name
+     * @param array $settings Current settings of that option
+     * @param string $enabled_message Translated success message when turned on
+     * @param string $disabled_message Translated success message when turned off
+     */
+    private static function toggle_option_feature(string $option, array $settings, string $enabled_message, string $disabled_message): void {
+        check_ajax_referer('wc_mss_admin', 'nonce');
+        if (!self::verify_admin_request('wc_mss_admin', __('Unauthorized', 'multi-store-sync-for-woocommerce'))) {
+            return;
+        }
+
+        $enabled = isset($_POST['enabled']) && is_string($_POST['enabled']) && '1' === sanitize_text_field(wp_unslash($_POST['enabled']));
+        $settings['enabled'] = $enabled;
+        update_option($option, $settings);
+
+        wp_send_json_success([
+            'message' => $enabled ? $enabled_message : $disabled_message,
+            'enabled' => $enabled,
+        ]);
+    }
 }

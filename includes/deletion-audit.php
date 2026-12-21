@@ -148,47 +148,6 @@ class WC_Multi_Store_Deletion_Audit {
     }
 
     /**
-     * Update audit log status
-     *
-     * @param int $audit_id Audit log ID
-     * @param string $status Status (pending, completed, failed)
-     * @param string|null $error_message Optional error message
-     * @return bool Success
-     */
-    public static function update_status(int $audit_id, string $status, ?string $error_message = null): bool {
-        global $wpdb;
-
-        $table_name = $wpdb->prefix . self::TABLE_NAME;
-
-        $update_data = [
-            'status' => $status,
-        ];
-
-        $update_format = ['%s'];
-
-        if ($status === 'completed' || $status === 'failed') {
-            $update_data['completed_at'] = current_time('mysql');
-            $update_format[] = '%s';
-        }
-
-        if ($error_message !== null) {
-            $update_data['error_message'] = $error_message;
-            $update_format[] = '%s';
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Deletion audits use a custom table and must reflect the latest deletion outcomes.
-        $result = $wpdb->update(
-            $table_name,
-            $update_data,
-            ['id' => $audit_id],
-            $update_format,
-            ['%d']
-        );
-
-        return $result !== false;
-    }
-
-    /**
      * Record only the outcome committed by the queue transition. Retryable
      * failures keep their store pending until the queue reaches a terminal state.
      */

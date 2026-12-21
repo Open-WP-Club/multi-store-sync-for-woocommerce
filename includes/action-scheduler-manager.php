@@ -911,32 +911,4 @@ class WC_Multi_Store_Action_Scheduler_Manager {
             'details' => $details,
         ];
     }
-
-    /**
-     * Ensure clean scheduled state (cleanup + ensure scheduled)
-     * Call this on plugin activation to fix any scheduling issues
-     */
-    public static function ensure_clean_schedule(): ?array {
-        if (!self::is_available()) {
-            return null;
-        }
-
-        // First, clean up any duplicates
-        $cleanup_result = self::cleanup_duplicate_actions();
-
-        // Then ensure actions are scheduled
-        $manager = new self();
-
-        // Check queue processor
-        if (!as_next_scheduled_action(self::ACTION_HOOK_QUEUE, [], self::ACTION_GROUP)) {
-            $manager->schedule_queue_processor();
-        }
-
-        // Check sync check
-        if (!as_next_scheduled_action(self::ACTION_HOOK_SCHEDULED_SYNC, [], self::ACTION_GROUP)) {
-            $manager->schedule_sync_check();
-        }
-
-        return $cleanup_result;
-    }
 }

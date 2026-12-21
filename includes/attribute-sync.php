@@ -22,6 +22,9 @@ class WC_Multi_Store_Attribute_Sync {
 
     const LOG_CHANNEL = 'attributes';
 
+    const CACHE_PREFIX = 'wc_mss_attribute_';
+    const CACHE_TTL = HOUR_IN_SECONDS;
+
     const ASYNC_SYNC_ATTRIBUTE_HOOK = 'wc_mss_sync_attribute_async';
     const ASYNC_DELETE_ATTRIBUTE_HOOK = 'wc_mss_delete_attribute_async';
     const ASYNC_SYNC_TERM_HOOK = 'wc_mss_sync_attribute_term_async';
@@ -128,12 +131,13 @@ class WC_Multi_Store_Attribute_Sync {
 
         foreach ($stores as $store) {
             $client = self::get_api_client($store);
-            $remote = $this->find_remote_attribute($client, $slug);
+            $remote = $this->find_remote_attribute($client, $slug, true);
             if (is_wp_error($remote)) {
                 self::sync_log(sprintf('Attribute "%s" delete skipped on %s: lookup failed: %s', $slug, $store['store_url'], $remote->get_error_message()), 'error');
                 $results[$store['store_url']] = false;
             } elseif ($remote) {
                 $response = $client->delete('products/attributes/' . $remote['id'], ['force' => true]);
+                $this->forget_remote_attributes($client);
                 $results[$store['store_url']] = !is_wp_error($response);
                 if (is_wp_error($response)) {
                     self::sync_log(sprintf('Failed to delete attribute "%s" from %s: %s', $slug, $store['store_url'], $response->get_error_message()), 'error');
@@ -185,12 +189,14 @@ class WC_Multi_Store_Attribute_Sync {
 
             $remote_term = $this->find_remote_term($client, (int) $remote_attribute['id'], $slug);
             if (is_wp_error($remote_term)) {
+                $this->forget_remote_attributes($client);
                 self::sync_log(sprintf('Term "%s" delete skipped on %s: term lookup failed: %s', $slug, $store['store_url'], $remote_term->get_error_message()), 'error');
                 $results[$store['store_url']] = false;
             } elseif ($remote_term) {
                 $response = $client->delete('products/attributes/' . $remote_attribute['id'] . '/terms/' . $remote_term['id'], ['force' => true]);
                 $results[$store['store_url']] = !is_wp_error($response);
                 if (is_wp_error($response)) {
+                    $this->forget_remote_attributes($client);
                     self::sync_log(sprintf('Failed to delete term "%s" from %s: %s', $slug, $store['store_url'], $response->get_error_message()), 'error');
                 } else {
                     self::sync_log(sprintf('Term "%s" deleted from %s', $slug, $store['store_url']));
@@ -233,7 +239,7 @@ class WC_Multi_Store_Attribute_Sync {
      * Sync a global attribute to a specific remote store
      */
     public function sync_attribute_to_store(WC_Multi_Store_API_Client $client, array $data): bool {
-        $existing = $this->find_remote_attribute($client, $data['slug']);
+        $existing = $this->find_remote_attribute($client, $data['slug'], true);
         if (is_wp_error($existing)) {
             self::sync_log($existing->get_error_message(), 'error');
             return false;
@@ -241,6 +247,7 @@ class WC_Multi_Store_Attribute_Sync {
         $response = $existing
             ? $client->put('products/attributes/' . $existing['id'], $data)
             : $client->post('products/attributes', $data);
+        $this->forget_remote_attributes($client);
 
         if (is_wp_error($response)) {
             self::sync_log(sprintf(
@@ -300,6 +307,7 @@ class WC_Multi_Store_Attribute_Sync {
         $endpoint = 'products/attributes/' . $remote_attribute['id'] . '/terms';
         $existing = $this->find_remote_term($client, (int) $remote_attribute['id'], $data['slug']);
         if (is_wp_error($existing)) {
+            $this->forget_remote_attributes($client);
             self::sync_log($existing->get_error_message(), 'error');
             return false;
         }
@@ -308,6 +316,7 @@ class WC_Multi_Store_Attribute_Sync {
             : $client->post($endpoint, $data);
 
         if (is_wp_error($response)) {
+            $this->forget_remote_attributes($client);
             self::sync_log(sprintf(
                 'Failed to sync attribute term "%s": %s',
                 $data['slug'],
@@ -323,11 +332,29 @@ class WC_Multi_Store_Attribute_Sync {
      * Find a remote global attribute by slug. The attributes list endpoint
      * has no slug filter, so unlike find_remote_term() this fetches the
      * (typically small) full list and matches client-side.
+     *
+     * The list is cached per store. Only a hit is trusted: a miss refetches, so a
+     * stale list can't cause a duplicate. $fresh skips the cache (attribute writes).
      */
-    private function find_remote_attribute(WC_Multi_Store_API_Client $client, string $slug): array|\WP_Error|null {
+    private function find_remote_attribute(WC_Multi_Store_API_Client $client, string $slug, bool $fresh = false): array|\WP_Error|null {
         $wanted = wc_attribute_taxonomy_slug($slug);
-        $page = 1;
+        $cache_key = self::CACHE_PREFIX . md5($client->get_store_url());
+        $match = static function (array $attributes) use ($wanted): ?array {
+            foreach ($attributes as $attribute) {
+                if (wc_attribute_taxonomy_slug($attribute['slug'] ?? '') === $wanted) {
+                    return $attribute;
+                }
+            }
+            return null;
+        };
 
+        $cached = $fresh ? false : get_transient($cache_key);
+        if (is_array($cached) && ($found = $match($cached))) {
+            return $found;
+        }
+
+        $attributes = [];
+        $page = 1;
         // Walk every page: a store with more than 100 attributes would otherwise report an
         // existing one as missing and get a duplicate on the next sync.
         do {
@@ -335,15 +362,15 @@ class WC_Multi_Store_Attribute_Sync {
             if (is_wp_error($response)) {
                 return $response;
             }
-
-            foreach ($response as $attribute) {
-                if (wc_attribute_taxonomy_slug($attribute['slug'] ?? '') === $wanted) {
-                    return $attribute;
-                }
-            }
+            array_push($attributes, ...$response);
         } while (count($response) === 100);
+        set_transient($cache_key, $attributes, self::CACHE_TTL);
 
-        return null;
+        return $match($attributes);
+    }
+
+    private function forget_remote_attributes(WC_Multi_Store_API_Client $client): void {
+        delete_transient(self::CACHE_PREFIX . md5($client->get_store_url()));
     }
 
     private function find_remote_term(WC_Multi_Store_API_Client $client, int $remote_attribute_id, string $slug): array|\WP_Error|null {
@@ -378,21 +405,11 @@ class WC_Multi_Store_Attribute_Sync {
      * AJAX handler: Toggle attribute sync on/off
      */
     public static function ajax_toggle(): void {
-        check_ajax_referer('wc_mss_admin', 'nonce');
-        if (!self::verify_admin_request('wc_mss_admin', __('Unauthorized', 'multi-store-sync-for-woocommerce'))) {
-            return;
-        }
-
-        $enabled = isset($_POST['enabled']) && is_string($_POST['enabled']) && '1' === sanitize_text_field(wp_unslash($_POST['enabled']));
-        $settings = self::get_settings();
-        $settings['enabled'] = $enabled;
-        update_option('wc_mss_attribute_sync_settings', $settings);
-
-        wp_send_json_success([
-            'message' => $enabled
-                ? __('Attribute sync enabled', 'multi-store-sync-for-woocommerce')
-                : __('Attribute sync disabled', 'multi-store-sync-for-woocommerce'),
-            'enabled' => $enabled,
-        ]);
+        self::toggle_option_feature(
+            'wc_mss_attribute_sync_settings',
+            self::get_settings(),
+            __('Attribute sync enabled', 'multi-store-sync-for-woocommerce'),
+            __('Attribute sync disabled', 'multi-store-sync-for-woocommerce')
+        );
     }
 }

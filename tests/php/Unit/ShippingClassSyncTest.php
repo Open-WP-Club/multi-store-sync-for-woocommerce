@@ -3,7 +3,7 @@
  * Tests for WC_Multi_Store_Shipping_Class_Sync
  *
  * Covers: settings management, sync_shipping_class_to_store (POST vs PUT),
- * error handling, transient caching, delete_shipping_class_from_all_stores,
+ * error handling, transient caching, delete_shipping_class_from_all_stores_by_data,
  * get_product_shipping_class_slug, and AJAX capability enforcement.
  */
 
@@ -291,7 +291,7 @@ class ShippingClassSyncTest extends WC_Multi_Store_TestCase
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // delete_shipping_class_from_all_stores
+    // delete_shipping_class_from_all_stores_by_data
     // ═══════════════════════════════════════════════════════════════
 
     public function test_delete_from_all_stores_returns_empty_when_no_active_stores(): void
@@ -299,9 +299,8 @@ class ShippingClassSyncTest extends WC_Multi_Store_TestCase
         Functions\when('get_option')->alias(fn($key, $default = false) => $default);
         WC_Multi_Store_Settings::clear_static_cache();
 
-        $term   = $this->makeTerm('Heavy', 'heavy');
         $sync   = new WC_Multi_Store_Shipping_Class_Sync();
-        $result = $sync->delete_shipping_class_from_all_stores($term);
+        $result = $sync->delete_shipping_class_from_all_stores_by_data('Heavy', 'heavy');
 
         $this->assertEmpty($result);
     }
@@ -366,23 +365,6 @@ class ShippingClassSyncTest extends WC_Multi_Store_TestCase
         $result = $sync->delete_shipping_class_by_data('Heavy', 'heavy');
 
         $this->assertNull($result);
-    }
-
-    public function test_delete_shipping_class_from_all_stores_by_data_matches_by_term_wrapper(): void
-    {
-        // delete_shipping_class_from_all_stores(WP_Term $term) must now be a
-        // thin wrapper around delete_shipping_class_from_all_stores_by_data() —
-        // both should behave identically for the same name/slug.
-        Functions\when('get_option')->alias(fn($key, $default = false) => $default);
-        WC_Multi_Store_Settings::clear_static_cache();
-
-        $sync = new WC_Multi_Store_Shipping_Class_Sync();
-        $term = $this->makeTerm('Heavy', 'heavy');
-
-        $viaTerm = $sync->delete_shipping_class_from_all_stores($term);
-        $viaData = $sync->delete_shipping_class_from_all_stores_by_data('Heavy', 'heavy');
-
-        $this->assertSame($viaTerm, $viaData);
     }
 
     public function test_delete_by_data_logs_lookup_failure_and_reports_false(): void

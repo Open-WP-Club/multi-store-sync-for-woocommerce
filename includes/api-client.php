@@ -848,17 +848,6 @@ class WC_Multi_Store_API_Client {
     }
 
     /**
-     * Create product variation
-     *
-     * @param int $product_id Product ID
-     * @param array $data Variation data
-     * @return array|WP_Error Created variation data or WP_Error
-     */
-    public function create_product_variation(int $product_id, array $data): array|\WP_Error {
-        return $this->post('products/' . $product_id . '/variations', $data);
-    }
-
-    /**
      * Delete product variation
      *
      * @param int $product_id Product ID

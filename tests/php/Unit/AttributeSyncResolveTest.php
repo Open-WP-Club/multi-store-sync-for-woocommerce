@@ -36,6 +36,9 @@ class AttributeSyncResolveTest extends WC_Multi_Store_TestCase
         $this->http = [];
         WC_Multi_Store_Settings::clear_static_cache();
         Functions\when('add_action')->justReturn(true);
+        Functions\when('get_transient')->justReturn(false);
+        Functions\when('set_transient')->justReturn(true);
+        Functions\when('delete_transient')->justReturn(true);
         Functions\when('current_time')->justReturn('2024-01-15 12:00:00');
         Functions\when('get_option')->alias(fn($key, $default = false) => $default);
         // Mirrors wc_attribute_taxonomy_slug(): sanitises, lower-cases and drops the pa_ prefix.
@@ -57,7 +60,9 @@ class AttributeSyncResolveTest extends WC_Multi_Store_TestCase
 
     private function client(): \Mockery\MockInterface
     {
-        return \Mockery::mock(WC_Multi_Store_API_Client::class);
+        $client = \Mockery::mock(WC_Multi_Store_API_Client::class);
+        $client->shouldReceive('get_store_url')->andReturn(self::OK);
+        return $client;
     }
 
     private function term(string $name = 'Red', string $slug = 'red'): WP_Term
@@ -106,8 +111,6 @@ class AttributeSyncResolveTest extends WC_Multi_Store_TestCase
     {
         Functions\when('add_query_arg')->alias(fn($args, $url) => $url . '?' . http_build_query($args));
         Functions\when('do_action')->justReturn(null);
-        Functions\when('get_transient')->justReturn(false);
-        Functions\when('set_transient')->justReturn(true);
         Functions\when('wp_remote_retrieve_response_code')->alias(fn($r) => $r['response']['code']);
         Functions\when('wp_remote_retrieve_body')->alias(fn($r) => $r['body']);
 

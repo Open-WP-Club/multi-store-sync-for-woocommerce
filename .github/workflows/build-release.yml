@@ -72,6 +72,14 @@ jobs:
             --exclude='composer.json' \
             --exclude='composer.lock' \
             --exclude='coverage' \
+            --exclude='/build-src' \
+            --exclude='/docs' \
+            --exclude='/package.json' \
+            --exclude='/package-lock.json' \
+            --exclude='/phpstan*' \
+            --exclude='/phpcs.xml.dist' \
+            --exclude='/patchwork.json' \
+            --exclude='/node_modules' \
             ./ /tmp/build/"$SLUG"/
 
           cd /tmp/build

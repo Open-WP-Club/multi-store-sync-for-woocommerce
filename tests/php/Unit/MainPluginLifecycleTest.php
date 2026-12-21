@@ -145,7 +145,7 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
         ));
     }
 
-    /** create_table() requires wp-admin/includes/upgrade.php; shared with SyncHistoryExtendedTest. */
+    /** create_table() requires wp-admin/includes/upgrade.php; shared with SyncHistoryTest. */
     private function ensureDbDeltaAvailable(): void
     {
         $dir = ABSPATH . 'wp-admin/includes';

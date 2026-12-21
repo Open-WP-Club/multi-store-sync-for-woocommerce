@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class RemoteOrderListTableViewTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Captures_Output;
+
     private WC_Multi_Store_Remote_Order_List_Table $table;
 
     /** @var list<array{0: string, 1: array<int, mixed>}> prepare() calls as [query, args]. */
@@ -55,17 +57,6 @@ class RemoteOrderListTableViewTest extends WC_Multi_Store_TestCase
     private function call(string $method, mixed ...$args): mixed
     {
         return (new ReflectionMethod($this->table, $method))->invoke($this->table, ...$args);
-    }
-
-    private function capture(callable $fn): string
-    {
-        ob_start();
-        try {
-            $fn();
-        } finally {
-            $html = (string) ob_get_clean();
-        }
-        return $html;
     }
 
     /**

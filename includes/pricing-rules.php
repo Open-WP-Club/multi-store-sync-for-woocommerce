@@ -238,27 +238,4 @@ class WC_Multi_Store_Pricing_Rules {
 
         return $validated;
     }
-
-    /**
-     * Preview pricing changes
-     *
-     * @param float $original_price Original price
-     * @param array $pricing_rules Pricing rules
-     * @return array Preview with original and new price
-     */
-    public static function preview_price(float $original_price, array $pricing_rules): array {
-        $product_data = ['regular_price' => $original_price];
-        $modified_data = self::apply_pricing_rules($product_data, $pricing_rules);
-
-        return [
-            'original' => self::format_price($original_price),
-            'adjusted' => $modified_data['regular_price'] ?? self::format_price($original_price),
-            'difference' => self::format_price(
-                floatval($modified_data['regular_price']) - floatval($original_price)
-            ),
-            'difference_percentage' => $original_price > 0
-                ? round((floatval($modified_data['regular_price']) - floatval($original_price)) / floatval($original_price) * 100, 2)
-                : 0,
-        ];
-    }
 }

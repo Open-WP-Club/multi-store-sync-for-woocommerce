@@ -125,30 +125,11 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
     }
 
     /**
-     * Build a per-store sku/slug → remote-product-ID index by streaming each
-     * store's full catalog once (same streaming pattern as scan_ghost_products(),
-     * which already proves this is memory-safe for large catalogs — only the
-     * search value and numeric ID are kept, not full product data).
-     *
-     * This is phase 1 of the batch prefetch: it tells us WHICH remote ID (if
-     * any) corresponds to each local product, without yet fetching the full
-     * product data needed for stock/price/category comparison. Phase 2
-     * (prefetch_remote_batch_data()) uses this index to fetch full data in
-     * chunks via the REST API's include= filter instead of one call per item.
-     *
-     * @param array  $active_stores Active store configurations keyed by URL
-     * @param string $match_by      'sku' or 'slug'
-     * @return array<string, array<string, int>> [store_url => [search_value => remote_id]]
-     */
-    public static function build_remote_index(array $active_stores, string $match_by): array {
-        return self::scan_catalog($active_stores, $match_by, true, false)['index'];
-    }
-
-    /**
-     * Collect both projections from one stream of published products per store.
+     * Collect the sku/slug → remote-ID index (phase 1 of the batch prefetch) and
+     * the ghost list from one stream of published products per store.
      */
     public static function scan_verification_catalog(array $active_stores, string $match_by): array {
-        return self::scan_catalog($active_stores, $match_by, true, true);
+        return self::scan_catalog($active_stores, $match_by, true);
     }
 
     /**
@@ -466,13 +447,11 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
         $sync_settings = WC_Multi_Store_Settings::get_settings();
         $match_by = $sync_settings['match_products_by'] ?? 'sku';
 
-        return self::scan_catalog($active_stores, $match_by, false, true)['ghosts'];
+        return self::scan_catalog($active_stores, $match_by, false)['ghosts'];
     }
 
-    private static function scan_catalog(array $active_stores, string $match_by, bool $include_index, bool $include_ghosts): array {
-        $local_set = $include_ghosts
-            ? ($match_by === 'sku' ? self::load_local_sku_set() : self::load_local_slug_set())
-            : [];
+    private static function scan_catalog(array $active_stores, string $match_by, bool $include_index): array {
+        $local_set = $match_by === 'sku' ? self::load_local_sku_set() : self::load_local_slug_set();
         $index = [];
         $ghosts = [];
         $truncated = false;
@@ -483,7 +462,7 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
             $page_number = 0;
             $error = self::get_api_client($store_url, $store)->stream_products(
                 ['per_page' => self::REMOTE_BATCH_FETCH_SIZE, 'status' => 'publish', '_fields' => 'id,sku,slug,name'],
-                function (array $page) use ($store_url, $store_name, $match_by, $local_set, $include_index, $include_ghosts, &$page_number, &$store_index, &$ghosts, &$truncated): bool {
+                function (array $page) use ($store_url, $store_name, $match_by, $local_set, $include_index, &$page_number, &$store_index, &$ghosts, &$truncated): bool {
                     $page_number++;
                     foreach ($page as $product) {
                         $remote = (array) $product;
@@ -496,7 +475,7 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
                             $store_index[$search_value] = (int) $remote['id'];
                         }
 
-                        if ($include_ghosts && !$truncated && $page_number <= self::GHOST_SCAN_MAX_PAGES && !isset($local_set[$search_value])) {
+                        if (!$truncated && $page_number <= self::GHOST_SCAN_MAX_PAGES && !isset($local_set[$search_value])) {
                             $ghosts[] = [
                                 'store_url' => $store_url,
                                 'store_name' => $store_name,

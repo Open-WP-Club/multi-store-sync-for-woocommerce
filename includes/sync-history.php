@@ -559,14 +559,4 @@ class WC_Multi_Store_Sync_History {
 
         return (int) $size;
     }
-
-    /**
-     * Get table name with prefix
-     *
-     * @return string Full table name
-     */
-    public static function get_table_name(): string {
-        global $wpdb;
-        return $wpdb->prefix . self::$table_name;
-    }
 }

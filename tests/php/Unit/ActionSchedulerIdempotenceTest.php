@@ -164,7 +164,6 @@ class ActionSchedulerIdempotenceTest extends WC_Multi_Store_TestCase
         WC_Multi_Store_Action_Scheduler_Manager::reschedule_all();
 
         $this->assertSame(['cleaned' => 0, 'error' => 'Action Scheduler not available'], WC_Multi_Store_Action_Scheduler_Manager::cleanup_duplicate_actions());
-        $this->assertNull(WC_Multi_Store_Action_Scheduler_Manager::ensure_clean_schedule());
         $this->assertSame(0, WC_Multi_Store_Action_Scheduler_Manager::get_pending_count());
         $this->assertSame(0, WC_Multi_Store_Action_Scheduler_Manager::get_failed_count());
         $this->assertSame([], $this->transients, 'The throttle must not be armed while nothing could be scheduled.');
@@ -556,22 +555,6 @@ class ActionSchedulerIdempotenceTest extends WC_Multi_Store_TestCase
 
         $this->assertSame(2, $result['cleaned']);
         $this->assertSame([13, 14], $this->store->deleted);
-    }
-
-    #[RunInSeparateProcess]
-    #[PreserveGlobalState(false)]
-    public function test_ensure_clean_schedule_prunes_duplicates_then_schedules_missing_actions_only(): void
-    {
-        $this->defineScheduler();
-        $this->store->pending['wc_multi_store_sync_process_queue'] = [1, 2];
-        $this->scheduled['wc_multi_store_sync_process_queue'] = time() + 30;
-        $this->scheduled['wc_multi_store_sync_scheduled_check'] = false;
-
-        $result = WC_Multi_Store_Action_Scheduler_Manager::ensure_clean_schedule();
-
-        $this->assertSame(1, $result['cleaned']);
-        $hooks = array_map(static fn(array $c): string => $c[2], $this->calls('recurring'));
-        $this->assertSame(['wc_multi_store_sync_scheduled_check'], $hooks);
     }
 
     #[RunInSeparateProcess]

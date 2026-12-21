@@ -36,6 +36,45 @@ class FeatureModulesToggleTest extends WC_Multi_Store_TestCase
         ];
     }
 
+    public static function optionModules(): array
+    {
+        return [
+            'attribute sync' => [WC_Multi_Store_Attribute_Sync::class, 'wc_mss_attribute_sync_settings', 'Attribute sync'],
+            'coupon sync' => [WC_Multi_Store_Coupon_Sync::class, 'wc_multi_store_sync_coupon_settings', 'Coupon sync'],
+            'review sync' => [WC_Multi_Store_Review_Sync::class, 'wc_mss_review_sync_settings', 'Review sync'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('optionModules')]
+    public function test_option_backed_toggle(string $class, string $option, string $label): void
+    {
+        $allowed = true;
+        Functions\when('check_ajax_referer')->justReturn(true);
+        Functions\when('current_user_can')->alias(function () use (&$allowed) {
+            return $allowed;
+        });
+        $payloads = [];
+        Functions\when('wp_send_json_success')->alias(function ($data) use (&$payloads) {
+            $payloads[] = $data;
+        });
+        Functions\when('wp_send_json_error')->alias(function ($data) use (&$payloads) {
+            $payloads[] = $data;
+        });
+        $this->options[$option] = ['enabled' => true, 'kept' => 1];
+
+        $_POST = ['enabled' => '0'];
+        $class::ajax_toggle();
+        $allowed = false;
+        $_POST = ['enabled' => '1'];
+        $class::ajax_toggle();
+
+        $this->assertSame([
+            ['message' => $label . ' disabled', 'enabled' => false],
+            ['message' => 'Unauthorized'],
+        ], $payloads);
+        $this->assertSame(['enabled' => false, 'kept' => 1], $this->options[$option]);
+    }
+
     #[\PHPUnit\Framework\Attributes\DataProvider('modules')]
     public function test_metadata(string $class, string $prefix, string $label): void
     {

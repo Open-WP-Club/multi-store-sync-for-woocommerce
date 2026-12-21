@@ -225,37 +225,6 @@ class DeletionAuditRetentionTest extends WC_Multi_Store_TestCase
         $this->assertSame(5, WC_Multi_Store_Deletion_Audit::get_total_count());
     }
 
-    // ── update_status ─────────────────────────────────────────────
-
-    public static function statusProvider(): array
-    {
-        return [
-            'pending has no completion time' => ['pending', null, false],
-            'completed gets a completion time' => ['completed', null, true],
-            'failed gets a completion time' => ['failed', 'API 500', true],
-            'unknown status has no completion time' => ['weird', null, false],
-        ];
-    }
-
-    #[DataProvider('statusProvider')]
-    public function test_completion_timestamp_only_for_terminal_statuses(string $status, ?string $error, bool $expectTime): void
-    {
-        $this->assertTrue(WC_Multi_Store_Deletion_Audit::update_status(8, $status, $error));
-
-        [$data, $where, $format] = $this->db->updates[0];
-        $this->assertSame(['id' => 8], $where);
-        $this->assertSame($expectTime, array_key_exists('completed_at', $data));
-        $this->assertSame($error, $data['error_message'] ?? null);
-        $this->assertCount(count($data), $format);
-    }
-
-    public function test_update_status_reports_database_failure(): void
-    {
-        $this->db->updateReturn = false;
-
-        $this->assertFalse(WC_Multi_Store_Deletion_Audit::update_status(8, 'completed'));
-    }
-
     // ── log_deletion ──────────────────────────────────────────────
 
     private function product(string $name = 'Widget'): \Mockery\MockInterface

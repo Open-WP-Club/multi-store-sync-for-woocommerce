@@ -39,11 +39,6 @@ class VariationSynchronizerTest extends WC_Multi_Store_TestCase
         $this->assertTrue(method_exists(WC_Multi_Store_Variation_Synchronizer::class, 'sync_variations'));
     }
 
-    public function test_has_find_remote_parent_id_method(): void
-    {
-        $this->assertTrue(method_exists(WC_Multi_Store_Variation_Synchronizer::class, 'find_remote_parent_id'));
-    }
-
     // ─── sync_variations: non-variable product ─────
 
     public function test_sync_variations_returns_zero_for_simple_product(): void
@@ -327,82 +322,6 @@ class VariationSynchronizerTest extends WC_Multi_Store_TestCase
         $this->assertEquals(2, $result);
     }
 
-
-    // ─── find_remote_parent_id ─────────────────────
-
-    public function test_find_remote_parent_id_by_sku(): void
-    {
-        $parent = \Mockery::mock('WC_Product');
-        $parent->shouldReceive('get_sku')->andReturn('PARENT-SKU');
-
-        $api = \Mockery::mock('WC_Multi_Store_API_Client');
-        $api->shouldReceive('get_products')
-            ->once()
-            ->with('PARENT-SKU', 'sku')
-            ->andReturn([['id' => 999, 'name' => 'Parent Product']]);
-
-        $result = $this->synchronizer->find_remote_parent_id($api, $parent, 'sku');
-
-        $this->assertEquals(999, $result);
-    }
-
-    public function test_find_remote_parent_id_by_slug(): void
-    {
-        $parent = \Mockery::mock('WC_Product');
-        $parent->shouldReceive('get_slug')->andReturn('my-product');
-
-        $api = \Mockery::mock('WC_Multi_Store_API_Client');
-        $api->shouldReceive('get_products')
-            ->once()
-            ->with('my-product', 'slug')
-            ->andReturn([['id' => 500]]);
-
-        $result = $this->synchronizer->find_remote_parent_id($api, $parent, 'slug');
-
-        $this->assertEquals(500, $result);
-    }
-
-    public function test_find_remote_parent_id_returns_null_when_empty_sku(): void
-    {
-        $parent = \Mockery::mock('WC_Product');
-        $parent->shouldReceive('get_sku')->andReturn('');
-
-        $api = \Mockery::mock('WC_Multi_Store_API_Client');
-
-        $result = $this->synchronizer->find_remote_parent_id($api, $parent, 'sku');
-
-        $this->assertNull($result);
-    }
-
-    public function test_find_remote_parent_id_returns_null_when_not_found(): void
-    {
-        $parent = \Mockery::mock('WC_Product');
-        $parent->shouldReceive('get_sku')->andReturn('MISSING');
-
-        $api = \Mockery::mock('WC_Multi_Store_API_Client');
-        $api->shouldReceive('get_products')
-            ->once()
-            ->andReturn([]);
-
-        $result = $this->synchronizer->find_remote_parent_id($api, $parent, 'sku');
-
-        $this->assertNull($result);
-    }
-
-    public function test_find_remote_parent_id_returns_null_on_api_error(): void
-    {
-        $parent = \Mockery::mock('WC_Product');
-        $parent->shouldReceive('get_sku')->andReturn('ERR-SKU');
-
-        $api = \Mockery::mock('WC_Multi_Store_API_Client');
-        $api->shouldReceive('get_products')
-            ->once()
-            ->andReturn(new \WP_Error('api_error', 'Timeout'));
-
-        $result = $this->synchronizer->find_remote_parent_id($api, $parent, 'sku');
-
-        $this->assertNull($result);
-    }
 
     // ─── Constructor ───────────────────────────────
 

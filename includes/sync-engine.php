@@ -416,82 +416,36 @@ class WC_Multi_Store_Sync_Engine {
         // Initialize sync context (performance tracking + API client)
         $context = $this->initialize_sync_context($store_url, $store_config);
         ['start_time' => $start_time, 'start_memory' => $start_memory, 'api_calls' => $api_calls, 'api' => $api, 'settings' => $settings] = $context;
+        $log = [
+            'product' => $product,
+            'store_url' => $store_url,
+            'sync_type' => $sync_type,
+            'sync_source' => $sync_source,
+            'start_time' => $start_time,
+            'start_memory' => $start_memory,
+        ];
 
         // Apply source-specific setting overrides
         if (in_array($sync_source, ['scheduled_sync', 'weekly_verification_correction'], true)) {
             $settings = WC_Multi_Store_Settings::get_effective_settings($sync_source);
         }
 
-        // Early check: for non-full syncs, skip if product is known to not exist on remote store
-        // This prevents unnecessary API calls and error logs for products that only exist locally
         $match_by = $settings['match_products_by'] ?? 'sku';
         $search_value = ($match_by === 'sku') ? $product->get_sku() : $product->get_slug();
 
-        if (!$conflict_resolution && $sync_type !== 'full_product' && !empty($search_value)
-            && WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id($product->get_id(), $store_url) === null) {
-            if (WC_Multi_Store_Cache_Manager::is_product_not_found($store_url, $search_value, $match_by)) {
-                // Check if auto-create missing products is enabled
-                $auto_create_missing = $settings['auto_create_missing_products'] ?? false;
-
-                if ($auto_create_missing) {
-                    return $this->schedule_missing_product_sync($product, $store_url, $sync_source);
-                }
-
-                // Product is known to not exist on remote store - skip silently for partial syncs
-                // This is not an error, it's expected behavior for products that only exist locally
-                $this->logger->debug(sprintf(
-                    'Skipping %s sync for %s - product not found on remote store (cached)',
-                    $sync_type,
-                    $product->get_sku()
-                ));
-
-                return [
-                    'success' => true,
-                    'skipped' => true,
-                    'message' => 'Product not found on remote store (skipped - use full sync to create)',
-                ];
+        if (!$conflict_resolution) {
+            $skip_result = $this->skip_known_missing_product($product, $store_url, $sync_type, $sync_source, $settings, $match_by, $search_value);
+            if ($skip_result !== null) {
+                return $skip_result;
             }
         }
 
         // Decisions target the recorded remote ID, never a stale cache or a new product.
         $preserved_fields = [];
         if ($conflict_resolution) {
-            $resolution = $conflict_resolution['resolution'] ?? '';
-            $remote_id = (int) ($conflict_resolution['remote_product_id'] ?? 0);
-            if (!in_array($resolution, ['overwrite', 'keep_remote', 'merge'], true) || $remote_id < 1) {
-                return ['success' => false, 'message' => 'Invalid conflict resolution target'];
-            }
-            $remote_product = $api->get_product($remote_id);
-            if (is_wp_error($remote_product)) {
-                return ['success' => false, 'message' => $remote_product->get_error_message()];
-            }
-            if ((int) ($remote_product['id'] ?? 0) !== $remote_id) {
-                return ['success' => false, 'message' => 'Remote conflict product was not returned'];
-            }
-            if ($resolution === 'keep_remote') {
-                if (!WC_Multi_Store_Conflict_Detector::store_hash($product->get_id(), $store_url, $remote_product)) {
-                    return ['success' => false, 'message' => 'Could not save accepted remote version'];
-                }
-                WC_Multi_Store_Cache_Manager::set_remote_product($store_url, $search_value, $match_by, $remote_product);
-                $message = 'Conflict resolved: kept remote version';
-                $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'success', $message, $remote_id, $start_time, $start_memory, 1);
-                return ['success' => true, 'remote_id' => $remote_id, 'message' => $message];
-            }
-            if ($resolution === 'merge') {
-                $preserved_fields = array_unique(array_merge(
-                    $conflict_resolution['changed_fields'] ?? [],
-                    WC_Multi_Store_Conflict_Detector::identify_changed_fields($remote_product, $product->get_id(), $store_url)
-                ));
-                if (in_array('unknown', $preserved_fields, true)) {
-                    return ['success' => false, 'message' => 'Cannot merge without a remote baseline; choose Overwrite or Keep Remote'];
-                }
-                // WooCommerce couples stock fields and sale prices/dates. Preserve each group together.
-                if (array_intersect($preserved_fields, ['stock_quantity', 'stock_status'])) {
-                    $preserved_fields = array_merge($preserved_fields, ['manage_stock', 'stock_quantity', 'stock_status', 'backorders']);
-                }
-                if (array_intersect($preserved_fields, ['regular_price', 'sale_price'])) {
-                    $preserved_fields = array_merge($preserved_fields, ['regular_price', 'sale_price', 'date_on_sale_from', 'date_on_sale_to', 'date_on_sale_from_gmt', 'date_on_sale_to_gmt']);
-                }
+            [$early_result, $remote_product, $preserved_fields] = $this->load_conflict_target($api, $conflict_resolution, $log, $match_by, $search_value);
+            if ($early_result !== null) {
+                return $early_result;
             }
         } else {
             $remote_product = $this->find_remote_product($api, $product, $match_by, $store_url);
@@ -501,13 +455,183 @@ class WC_Multi_Store_Sync_Engine {
         if (is_wp_error($remote_product)) {
             $message = 'Remote product lookup failed: ' . $remote_product->get_error_message();
             $this->logger->warning($message . ' for ' . $product->get_sku() . ' on ' . $store_url);
-            $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
             return ['success' => false, 'message' => $message];
         }
 
         // Determine if this is an update or create
         $is_update = !empty($remote_product);
 
+        $auto_resolve_conflict_id = 0;
+        if ($is_update && !$conflict_resolution) {
+            $conflict = $this->check_remote_conflict($api, $product, $store_url, $remote_product['id']);
+            if (is_array($conflict)) {
+                return $conflict;
+            }
+            $auto_resolve_conflict_id = $conflict;
+        }
+
+        $product_data = $this->prepare_product_data($api, $product, $remote_product, $store_url, $store_config, $sync_type, $sync_source, $settings, $preserved_fields, (bool) $conflict_resolution);
+        if (is_wp_error($product_data)) {
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $product_data->get_error_message(), 'api_calls' => $api_calls]);
+            return ['success' => false, 'message' => $product_data->get_error_message()];
+        }
+        if (!empty($product_data['images']) && WC_Multi_Store_Image_Proxy::is_enabled()) {
+            $api_calls += count($product_data['images']); // One upload per image
+        }
+
+        // Record sync to remote store (for centralized master tracking)
+        if (in_array($sync_type, ['full_product', 'price_quantity', 'quantity'])) {
+            WC_Multi_Store_Stock_Update_Tracker::record_sync_to_store($product->get_id(), $store_url);
+        }
+
+        // Create or update product
+        $operation_result = $this->create_or_update_remote_product($api, $product, $remote_product, $product_data, $sync_type, $sync_source);
+        $api_calls++;
+
+        if (!$operation_result['success']) {
+            if ($sync_type !== 'full_product' && !empty($settings['auto_create_missing_products'])
+                && str_contains($operation_result['message'], 'Product not found on remote store')) {
+                return $this->schedule_missing_product_sync($product, $store_url, $sync_source);
+            }
+
+            $this->logger->warning('Product sync failed: ' . $product->get_sku() . ' - ' . $operation_result['message']);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $operation_result['message'], 'api_calls' => $api_calls]);
+
+            return [
+                'success' => false,
+                'message' => $operation_result['message'],
+            ];
+        }
+
+        // Extract results
+        $action = $operation_result['action'];
+        $remote_product_id = $operation_result['result']['id'];
+        $message = $operation_result['message'];
+
+        if (!empty($product_data['images'])) {
+            $remote_images = $operation_result['result']['images'] ?? [];
+            $expected_ids = array_filter(array_column($product_data['images'], 'id'));
+            if (count($remote_images) !== count($product_data['images']) || array_diff($expected_ids, array_column($remote_images, 'id'))) {
+                $message = sprintf('Image sync incomplete: sent %d image(s), remote product returned %d; uploaded IDs must also match', count($product_data['images']), count($remote_images));
+                // The product may already have been created. Keep its identity so a retry cannot create a duplicate.
+                WC_Multi_Store_Remote_Product_Manager::save_remote_product_id($product->get_id(), $store_url, $remote_product_id);
+                WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $search_value, $match_by);
+                $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
+                return ['success' => false, 'message' => $message];
+            }
+        }
+
+        // Keep the identity even if readback or post-sync work fails: the
+        // remote write cannot be rolled back, and retries must not duplicate it.
+        WC_Multi_Store_Remote_Product_Manager::save_remote_product_id($product->get_id(), $store_url, $remote_product_id);
+
+        $failure = $this->finalize_sync($api, $product, $store_config, $log, $operation_result, $product_data, $match_by, $search_value, (bool) $conflict_resolution, $auto_resolve_conflict_id, $api_calls);
+        if ($failure !== null) {
+            return $failure;
+        }
+
+        $this->maybe_purge_remote_cache($product, $store_url, $store_config, $remote_product_id);
+
+        return [
+            'success' => true,
+            'action' => $action,
+            'remote_id' => $remote_product_id,
+            'expected_stock' => isset($product_data['stock_quantity']) ? (int) $product_data['stock_quantity'] : null,
+        ];
+    }
+
+    /**
+     * For non-full syncs, skip a product known to not exist on the remote store.
+     * Prevents unnecessary API calls and error logs for products that only exist locally.
+     *
+     * @return array|null Result to return from the sync, or null to carry on
+     */
+    private function skip_known_missing_product(WC_Product $product, string $store_url, string $sync_type, string $sync_source, array $settings, string $match_by, $search_value): ?array {
+        if ($sync_type === 'full_product' || empty($search_value)
+            || WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id($product->get_id(), $store_url) !== null
+            || !WC_Multi_Store_Cache_Manager::is_product_not_found($store_url, $search_value, $match_by)) {
+            return null;
+        }
+
+        // Check if auto-create missing products is enabled
+        $auto_create_missing = $settings['auto_create_missing_products'] ?? false;
+
+        if ($auto_create_missing) {
+            return $this->schedule_missing_product_sync($product, $store_url, $sync_source);
+        }
+
+        // Product is known to not exist on remote store - skip silently for partial syncs
+        // This is not an error, it's expected behavior for products that only exist locally
+        $this->logger->debug(sprintf(
+            'Skipping %s sync for %s - product not found on remote store (cached)',
+            $sync_type,
+            $product->get_sku()
+        ));
+
+        return [
+            'success' => true,
+            'skipped' => true,
+            'message' => 'Product not found on remote store (skipped - use full sync to create)',
+        ];
+    }
+
+    /**
+     * Load the recorded remote product a conflict decision applies to
+     *
+     * @return array [early result or null, remote product, fields to preserve]
+     */
+    private function load_conflict_target(WC_Multi_Store_API_Client $api, array $conflict_resolution, array $log, string $match_by, $search_value): array {
+        ['product' => $product, 'store_url' => $store_url] = $log;
+        $preserved_fields = [];
+        $resolution = $conflict_resolution['resolution'] ?? '';
+        $remote_id = (int) ($conflict_resolution['remote_product_id'] ?? 0);
+        if (!in_array($resolution, ['overwrite', 'keep_remote', 'merge'], true) || $remote_id < 1) {
+            return [['success' => false, 'message' => 'Invalid conflict resolution target'], null, []];
+        }
+        $remote_product = $api->get_product($remote_id);
+        if (is_wp_error($remote_product)) {
+            return [['success' => false, 'message' => $remote_product->get_error_message()], null, []];
+        }
+        if ((int) ($remote_product['id'] ?? 0) !== $remote_id) {
+            return [['success' => false, 'message' => 'Remote conflict product was not returned'], null, []];
+        }
+        if ($resolution === 'keep_remote') {
+            if (!WC_Multi_Store_Conflict_Detector::store_hash($product->get_id(), $store_url, $remote_product)) {
+                return [['success' => false, 'message' => 'Could not save accepted remote version'], null, []];
+            }
+            WC_Multi_Store_Cache_Manager::set_remote_product($store_url, $search_value, $match_by, $remote_product);
+            $message = 'Conflict resolved: kept remote version';
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_id, 'api_calls' => 1]);
+            return [['success' => true, 'remote_id' => $remote_id, 'message' => $message], null, []];
+        }
+        if ($resolution === 'merge') {
+            $preserved_fields = array_unique(array_merge(
+                $conflict_resolution['changed_fields'] ?? [],
+                WC_Multi_Store_Conflict_Detector::identify_changed_fields($remote_product, $product->get_id(), $store_url)
+            ));
+            if (in_array('unknown', $preserved_fields, true)) {
+                return [['success' => false, 'message' => 'Cannot merge without a remote baseline; choose Overwrite or Keep Remote'], null, []];
+            }
+            // WooCommerce couples stock fields and sale prices/dates. Preserve each group together.
+            if (array_intersect($preserved_fields, ['stock_quantity', 'stock_status'])) {
+                $preserved_fields = array_merge($preserved_fields, ['manage_stock', 'stock_quantity', 'stock_status', 'backorders']);
+            }
+            if (array_intersect($preserved_fields, ['regular_price', 'sale_price'])) {
+                $preserved_fields = array_merge($preserved_fields, ['regular_price', 'sale_price', 'date_on_sale_from', 'date_on_sale_to', 'date_on_sale_from_gmt', 'date_on_sale_to_gmt']);
+            }
+        }
+
+        return [null, $remote_product, $preserved_fields];
+    }
+
+    /**
+     * Check for remote edits before overwriting them
+     *
+     * @return array|int Skip result when the sync is blocked, otherwise the ID of
+     *                   the conflict to close once the sync succeeds (0 if none)
+     */
+    private function check_remote_conflict(WC_Multi_Store_API_Client $api, WC_Product $product, string $store_url, $remote_id): array|int {
         // Conflict detection: flag remote edits made outside this sync since our
         // last write, before we overwrite them. check_for_conflicts() gates on
         // its own (default-off) settings toggle before doing anything else, so
@@ -517,37 +641,46 @@ class WC_Multi_Store_Sync_Engine {
         // opts into the toggle, so not worth plumbing the already-fetched data
         // through for a feature that's off by default.
         $auto_resolve_conflict_id = 0;
-        if ($is_update && !$conflict_resolution) {
-            $conflict_result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($api, $remote_product['id'], $product->get_id(), $store_url);
+        $conflict_result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($api, $remote_id, $product->get_id(), $store_url);
 
-            if ($conflict_result['has_conflict'] && WC_Multi_Store_Conflict_Detector::get_settings()['action_on_conflict'] === 'primary_wins') {
-                // This sync overwrites the remote edit; the conflict is closed once it succeeds.
-                $auto_resolve_conflict_id = (int) ($conflict_result['conflict_id'] ?? 0);
-            }
-
-            if ($conflict_result['has_conflict'] && WC_Multi_Store_Conflict_Detector::get_settings()['action_on_conflict'] === 'block') {
-                $this->logger->warning(sprintf(
-                    'Sync blocked for %s on %s — unresolved conflict (changed fields: %s)',
-                    $product->get_sku(),
-                    $store_url,
-                    implode(', ', $conflict_result['changed_fields'])
-                ));
-
-                return [
-                    'success' => true,
-                    'skipped' => true,
-                    'message' => 'Sync skipped — unresolved conflict on remote store',
-                ];
-            }
+        if ($conflict_result['has_conflict'] && WC_Multi_Store_Conflict_Detector::get_settings()['action_on_conflict'] === 'primary_wins') {
+            // This sync overwrites the remote edit; the conflict is closed once it succeeds.
+            $auto_resolve_conflict_id = (int) ($conflict_result['conflict_id'] ?? 0);
         }
+
+        if ($conflict_result['has_conflict'] && WC_Multi_Store_Conflict_Detector::get_settings()['action_on_conflict'] === 'block') {
+            $this->logger->warning(sprintf(
+                'Sync blocked for %s on %s — unresolved conflict (changed fields: %s)',
+                $product->get_sku(),
+                $store_url,
+                implode(', ', $conflict_result['changed_fields'])
+            ));
+
+            return [
+                'success' => true,
+                'skipped' => true,
+                'message' => 'Sync skipped — unresolved conflict on remote store',
+            ];
+        }
+
+        return $auto_resolve_conflict_id;
+    }
+
+    /**
+     * Build the payload to send: store rules, preserved fields, downloads,
+     * unchanged-data omission, term filtering and image upload
+     *
+     * @return array|\WP_Error
+     */
+    private function prepare_product_data(WC_Multi_Store_API_Client $api, WC_Product $product, $remote_product, string $store_url, array $store_config, string $sync_type, string $sync_source, array $settings, array $preserved_fields, bool $resolving_conflict): array|\WP_Error {
+        $is_update = !empty($remote_product);
 
         // Build and apply rules to product data
         try {
             $product_data = $this->build_product_data($product, $sync_type);
             $product_data = $this->apply_store_rules($product_data, $product, $store_config);
         } catch (\RuntimeException $e) {
-            $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $e->getMessage(), null, $start_time, $start_memory, $api_calls);
-            return ['success' => false, 'message' => $e->getMessage()];
+            return new \WP_Error('product_data_failed', $e->getMessage());
         }
         foreach ($preserved_fields as $field) {
             unset($product_data[$field]);
@@ -574,7 +707,7 @@ class WC_Multi_Store_Sync_Engine {
             }
         }
 
-        if ($is_update && !$conflict_resolution && $sync_source !== 'manual_test' && in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
+        if ($is_update && !$resolving_conflict && $sync_source !== 'manual_test' && in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
             $product_data = $this->omit_unchanged_product_fields($product, $product_data, $remote_product, $settings, $store_url, $sync_type);
         }
 
@@ -587,58 +720,23 @@ class WC_Multi_Store_Sync_Engine {
         if (!empty($product_data['images']) && WC_Multi_Store_Image_Proxy::is_enabled()) {
             $images = $this->upload_images_via_api($api, $product, $product_data['images']);
             if (is_wp_error($images)) {
-                $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $images->get_error_message(), null, $start_time, $start_memory, $api_calls);
-                return ['success' => false, 'message' => $images->get_error_message()];
+                return $images;
             }
             $product_data['images'] = $images;
-            $api_calls += count($images);
         }
 
-        // Record sync to remote store (for centralized master tracking)
-        if (in_array($sync_type, ['full_product', 'price_quantity', 'quantity'])) {
-            WC_Multi_Store_Stock_Update_Tracker::record_sync_to_store($product->get_id(), $store_url);
-        }
+        return $product_data;
+    }
 
-        // Create or update product
-        $operation_result = $this->create_or_update_remote_product($api, $product, $remote_product, $product_data, $sync_type, $sync_source);
-        $api_calls++;
-
-        if (!$operation_result['success']) {
-            if ($sync_type !== 'full_product' && !empty($settings['auto_create_missing_products'])
-                && str_contains($operation_result['message'], 'Product not found on remote store')) {
-                return $this->schedule_missing_product_sync($product, $store_url, $sync_source);
-            }
-
-            $this->logger->warning('Product sync failed: ' . $product->get_sku() . ' - ' . $operation_result['message']);
-            $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $operation_result['message'], null, $start_time, $start_memory, $api_calls);
-
-            return [
-                'success' => false,
-                'message' => $operation_result['message'],
-            ];
-        }
-
-        // Extract results
-        $action = $operation_result['action'];
+    /**
+     * Verify the remote write and commit the local state that depends on it
+     *
+     * @return array|null Failure result, or null on success
+     */
+    private function finalize_sync(WC_Multi_Store_API_Client $api, WC_Product $product, array $store_config, array $log, array $operation_result, array $product_data, string $match_by, $search_value, bool $resolving_conflict, int $auto_resolve_conflict_id, int $api_calls): ?array {
+        ['store_url' => $store_url, 'sync_type' => $sync_type, 'sync_source' => $sync_source] = $log;
         $remote_product_id = $operation_result['result']['id'];
         $message = $operation_result['message'];
-
-        if (!empty($product_data['images'])) {
-            $remote_images = $operation_result['result']['images'] ?? [];
-            $expected_ids = array_filter(array_column($product_data['images'], 'id'));
-            if (count($remote_images) !== count($product_data['images']) || array_diff($expected_ids, array_column($remote_images, 'id'))) {
-                $message = sprintf('Image sync incomplete: sent %d image(s), remote product returned %d; uploaded IDs must also match', count($product_data['images']), count($remote_images));
-                // The product may already have been created. Keep its identity so a retry cannot create a duplicate.
-                WC_Multi_Store_Remote_Product_Manager::save_remote_product_id($product->get_id(), $store_url, $remote_product_id);
-                WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $search_value, $match_by);
-                $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
-                return ['success' => false, 'message' => $message];
-            }
-        }
-
-        // Keep the identity even if readback or post-sync work fails: the
-        // remote write cannot be rolled back, and retries must not duplicate it.
-        WC_Multi_Store_Remote_Product_Manager::save_remote_product_id($product->get_id(), $store_url, $remote_product_id);
 
         // Post-success work runs in two phases. The remote half first —
         // perform_post_sync_operations() and the verification GET dial the
@@ -669,49 +767,7 @@ class WC_Multi_Store_Sync_Engine {
             $wpdb->query('START TRANSACTION');
             $transaction_open = true;
 
-            // Update cache with the new remote product data (refreshes expiration)
-            $search_value = ($match_by === 'sku') ? $product->get_sku() : $product->get_slug();
-            if (!empty($search_value) && !empty($operation_result['result'])) {
-                WC_Multi_Store_Cache_Manager::update_remote_product_after_sync(
-                    $store_url,
-                    $search_value,
-                    $match_by,
-                    $operation_result['result']
-                );
-            }
-
-            // Advance the conflict-detector baseline to what we just pushed, so a
-            // future check_for_conflicts() compares against our own last write
-            // instead of re-flagging the same already-handled discrepancy forever.
-            if (!empty($operation_result['result']) && ($conflict_resolution || !empty(WC_Multi_Store_Conflict_Detector::get_settings()['enabled']))) {
-                if (!WC_Multi_Store_Conflict_Detector::store_hash($product->get_id(), $store_url, $operation_result['result']) && $conflict_resolution) {
-                    throw new \RuntimeException('Could not save conflict baseline');
-                }
-            }
-
-            if ($auto_resolve_conflict_id > 0) {
-                WC_Multi_Store_Conflict_Detector::mark_auto_resolved($auto_resolve_conflict_id);
-            }
-
-            // Save sync hashes for smart comparison on next sync
-            if (in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
-                // For full_product, save all hashes (images, categories, tags)
-                if ($sync_type === 'full_product') {
-                    $this->extractor->save_all_sync_hashes($product, $store_url);
-                } else {
-                    // For price_quantity_categories, save only categories and tags
-                    $this->extractor->save_synced_categories_hash(
-                        $product->get_id(),
-                        $store_url,
-                        $product->get_category_ids()
-                    );
-                    $this->extractor->save_synced_tags_hash(
-                        $product->get_id(),
-                        $store_url,
-                        $product->get_tag_ids()
-                    );
-                }
-            }
+            $this->save_local_sync_state($product, $store_url, $sync_type, $match_by, $search_value, $operation_result['result'], $resolving_conflict, $auto_resolve_conflict_id);
 
             // Log success
             $remote_result = $operation_result['result'];
@@ -728,7 +784,7 @@ class WC_Multi_Store_Sync_Engine {
                 $sync_type,
                 $sync_source
             ));
-            $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'success', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Transaction control must execute on the current database connection; WordPress has no transaction API.
             $wpdb->query('COMMIT');
@@ -745,7 +801,7 @@ class WC_Multi_Store_Sync_Engine {
             WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $search_value, $match_by);
             $tx_message = 'Post-sync transaction failed: ' . $e->getMessage();
             $this->logger->error($tx_message . ' for product ' . $product->get_sku());
-            $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $tx_message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $tx_message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -753,14 +809,56 @@ class WC_Multi_Store_Sync_Engine {
             ];
         }
 
-        $this->maybe_purge_remote_cache($product, $store_url, $store_config, $remote_product_id);
+        return null;
+    }
 
-        return [
-            'success' => true,
-            'action' => $action,
-            'remote_id' => $remote_product_id,
-            'expected_stock' => isset($product_data['stock_quantity']) ? (int) $product_data['stock_quantity'] : null,
-        ];
+    /**
+     * Local writes after a verified sync (cache, conflict baseline, hashes).
+     * Runs inside the caller's transaction.
+     */
+    private function save_local_sync_state(WC_Product $product, string $store_url, string $sync_type, string $match_by, $search_value, $remote_result, bool $resolving_conflict, int $auto_resolve_conflict_id): void {
+        // Update cache with the new remote product data (refreshes expiration)
+        if (!empty($search_value) && !empty($remote_result)) {
+            WC_Multi_Store_Cache_Manager::update_remote_product_after_sync(
+                $store_url,
+                $search_value,
+                $match_by,
+                $remote_result
+            );
+        }
+
+        // Advance the conflict-detector baseline to what we just pushed, so a
+        // future check_for_conflicts() compares against our own last write
+        // instead of re-flagging the same already-handled discrepancy forever.
+        if (!empty($remote_result) && ($resolving_conflict || !empty(WC_Multi_Store_Conflict_Detector::get_settings()['enabled']))) {
+            if (!WC_Multi_Store_Conflict_Detector::store_hash($product->get_id(), $store_url, $remote_result) && $resolving_conflict) {
+                throw new \RuntimeException('Could not save conflict baseline');
+            }
+        }
+
+        if ($auto_resolve_conflict_id > 0) {
+            WC_Multi_Store_Conflict_Detector::mark_auto_resolved($auto_resolve_conflict_id);
+        }
+
+        // Save sync hashes for smart comparison on next sync
+        if (in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
+            // For full_product, save all hashes (images, categories, tags)
+            if ($sync_type === 'full_product') {
+                $this->extractor->save_all_sync_hashes($product, $store_url);
+            } else {
+                // For price_quantity_categories, save only categories and tags
+                $this->extractor->save_synced_categories_hash(
+                    $product->get_id(),
+                    $store_url,
+                    $product->get_category_ids()
+                );
+                $this->extractor->save_synced_tags_hash(
+                    $product->get_id(),
+                    $store_url,
+                    $product->get_tag_ids()
+                );
+            }
+        }
     }
 
     private function build_verification_data(WC_Product $product, array $remote_result, array $product_data): array {
@@ -954,35 +1052,6 @@ class WC_Multi_Store_Sync_Engine {
             $product->get_sku() ?: 'no-sku',
             $log_url
         ));
-    }
-
-    /**
-     * Log sync operation to history
-     *
-     * @param WC_Product $product Product object
-     * @param string $store_url Store URL
-     * @param string $sync_type Sync type
-     * @param string $sync_source Sync source
-     * @param string $status Status (success/error)
-     * @param string $message Message
-     * @param int|null $remote_product_id Remote product ID
-     * @param float $start_time Start time
-     * @param int $start_memory Start memory
-     * @param int $api_calls Number of API calls
-     */
-    private function log_sync_history($product, $store_url, $sync_type, $sync_source, $status, $message, $remote_product_id, $start_time, $start_memory, $api_calls): void {
-        $this->log_operation_history([
-            'product' => $product,
-            'store_url' => $store_url,
-            'sync_type' => $sync_type,
-            'sync_source' => $sync_source,
-            'status' => $status,
-            'message' => $message,
-            'remote_product_id' => $remote_product_id,
-            'start_time' => $start_time,
-            'start_memory' => $start_memory,
-            'api_calls' => $api_calls,
-        ]);
     }
 
     /**
@@ -1717,6 +1786,16 @@ class WC_Multi_Store_Sync_Engine {
         // Initialize sync context (performance tracking + API client)
         $context = $this->initialize_sync_context($store_url, $store_config);
         ['start_time' => $start_time, 'start_memory' => $start_memory, 'api_calls' => $api_calls, 'api' => $api, 'settings' => $settings] = $context;
+        $log = [
+            'product_id' => $product_id,
+            'product_sku' => $product_sku,
+            'product_name' => 'Deleted Product',
+            'store_url' => $store_url,
+            'sync_type' => 'delete_product',
+            'sync_source' => $sync_source,
+            'start_time' => $start_time,
+            'start_memory' => $start_memory,
+        ];
 
         $deletion_mode = $settings['deletion_mode'] ?? 'trash';
 
@@ -1741,7 +1820,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (empty($search_value)) {
             $message = 'Product has no SKU, cannot delete from remote store';
-            $this->log_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -1755,7 +1834,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($result)) {
             $message = 'Failed to search for product: ' . $result->get_error_message();
-            $this->log_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -1767,7 +1846,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (!$remote_product) {
             $message = 'Product not found on remote store (nothing to delete)';
-            $this->log_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
 
             $this->logger->info('Product not found on remote store ' . $store_url . ': ' . $product_sku);
 
@@ -1787,7 +1866,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($delete_result)) {
             $message = 'Failed to delete product: ' . $delete_result->get_error_message();
-            $this->log_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             $this->logger->error('Failed to delete product ' . $product_sku . ' from ' . $store_url . ': ' . $message);
 
@@ -1800,7 +1879,7 @@ class WC_Multi_Store_Sync_Engine {
         $action = $force_delete ? 'deleted permanently' : 'moved to trash';
         $message = 'Product ' . $action . ' successfully';
 
-        $this->log_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+        $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
         $this->logger->info($message . ': ' . $product_sku . ' from ' . $store_url);
 
@@ -1809,37 +1888,6 @@ class WC_Multi_Store_Sync_Engine {
             'action' => $action,
             'remote_id' => $remote_product_id,
         ];
-    }
-
-    /**
-     * Log deletion operation to history
-     *
-     * @param int $product_id Product ID
-     * @param string $product_sku Product SKU
-     * @param string $store_url Store URL
-     * @param string $sync_source Sync source
-     * @param string $status Status (success/error)
-     * @param string $message Message
-     * @param int|null $remote_product_id Remote product ID
-     * @param float $start_time Start time
-     * @param int $start_memory Start memory
-     * @param int $api_calls Number of API calls
-     */
-    private function log_deletion_history($product_id, $product_sku, $store_url, $sync_source, $status, $message, $remote_product_id, $start_time, $start_memory, $api_calls): void {
-        $this->log_operation_history([
-            'product_id' => $product_id,
-            'product_sku' => $product_sku,
-            'product_name' => 'Deleted Product',
-            'store_url' => $store_url,
-            'sync_type' => 'delete_product',
-            'sync_source' => $sync_source,
-            'status' => $status,
-            'message' => $message,
-            'remote_product_id' => $remote_product_id,
-            'start_time' => $start_time,
-            'start_memory' => $start_memory,
-            'api_calls' => $api_calls,
-        ]);
     }
 
     /**
@@ -1860,27 +1908,35 @@ class WC_Multi_Store_Sync_Engine {
         // Initialize sync context (performance tracking + API client)
         $context = $this->initialize_sync_context($store_url, $store_config);
         ['start_time' => $start_time, 'start_memory' => $start_memory, 'api_calls' => $api_calls, 'api' => $api, 'settings' => $settings] = $context;
+        $log = [
+            'product_id' => $product_id,
+            'product_sku' => $product_sku,
+            'product_name' => 'Orphan Product',
+            'store_url' => $store_url,
+            'sync_type' => 'delete_orphan',
+            'sync_source' => $sync_source,
+            'start_time' => $start_time,
+            'start_memory' => $start_memory,
+        ];
 
         $deletion_mode = $settings['deletion_mode'] ?? 'trash';
         $force_delete = ($deletion_mode === 'force');
 
         // If we don't have remote_product_id, look up by SKU
         if (empty($remote_product_id) && !empty($product_sku)) {
-            $match_by = $settings['match_products_by'] ?? 'sku';
-            $search_value = $product_sku;
-
-            $result = $api->get_products($search_value, $match_by);
+            // Only the SKU is known here, so search by SKU whatever match_products_by says.
+            $result = $api->get_products($product_sku, 'sku');
             $api_calls++; // Search call
 
             if (is_wp_error($result)) {
                 $message = 'Failed to find orphan product: ' . $result->get_error_message();
-                $this->log_orphan_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+                $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
                 return ['success' => false, 'message' => $message];
             }
 
             if (empty($result)) {
                 $message = 'Orphan product not found on remote store (already deleted?)';
-                $this->log_orphan_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, null, $start_time, $start_memory, $api_calls);
+                $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
                 return ['success' => true, 'message' => $message, 'action' => 'skipped'];
             }
 
@@ -1889,7 +1945,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (empty($remote_product_id)) {
             $message = 'Cannot delete orphan: No remote product ID available';
-            $this->log_orphan_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
             return ['success' => false, 'message' => $message];
         }
 
@@ -1899,7 +1955,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($delete_result)) {
             $message = 'Failed to delete orphan product: ' . $delete_result->get_error_message();
-            $this->log_orphan_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -1910,7 +1966,7 @@ class WC_Multi_Store_Sync_Engine {
         $action = $force_delete ? 'deleted permanently' : 'moved to trash';
         $message = 'Orphan product ' . $action . ' successfully';
 
-        $this->log_orphan_deletion_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+        $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
         $this->logger->info($message . ': ' . ($product_sku ?: 'Remote ID ' . $remote_product_id) . ' from ' . $store_url);
 
@@ -1919,37 +1975,6 @@ class WC_Multi_Store_Sync_Engine {
             'action' => $action,
             'remote_id' => $remote_product_id,
         ];
-    }
-
-    /**
-     * Log orphan deletion operation to history
-     *
-     * @param int $product_id Product ID
-     * @param string $product_sku Product SKU
-     * @param string $store_url Store URL
-     * @param string $sync_source Sync source
-     * @param string $status Status (success/error)
-     * @param string $message Message
-     * @param int|null $remote_product_id Remote product ID
-     * @param float $start_time Start time
-     * @param int $start_memory Start memory
-     * @param int $api_calls Number of API calls
-     */
-    private function log_orphan_deletion_history($product_id, $product_sku, $store_url, $sync_source, $status, $message, $remote_product_id, $start_time, $start_memory, $api_calls): void {
-        $this->log_operation_history([
-            'product_id' => $product_id,
-            'product_sku' => $product_sku,
-            'product_name' => 'Orphan Product',
-            'store_url' => $store_url,
-            'sync_type' => 'delete_orphan',
-            'sync_source' => $sync_source,
-            'status' => $status,
-            'message' => $message,
-            'remote_product_id' => $remote_product_id,
-            'start_time' => $start_time,
-            'start_memory' => $start_memory,
-            'api_calls' => $api_calls,
-        ]);
     }
 
     /**
@@ -1966,6 +1991,16 @@ class WC_Multi_Store_Sync_Engine {
         // Initialize sync context (performance tracking + API client)
         $context = $this->initialize_sync_context($store_url, $store_config);
         ['start_time' => $start_time, 'start_memory' => $start_memory, 'api_calls' => $api_calls, 'api' => $api, 'settings' => $settings] = $context;
+        $log = [
+            'product_id' => $product_id,
+            'product_sku' => $product_sku,
+            'product_name' => 'Restored Product',
+            'store_url' => $store_url,
+            'sync_type' => 'restore_product',
+            'sync_source' => $sync_source,
+            'start_time' => $start_time,
+            'start_memory' => $start_memory,
+        ];
 
         // Find the product on remote store by SKU
         $match_by = $settings['match_products_by'] ?? 'sku';
@@ -1978,7 +2013,7 @@ class WC_Multi_Store_Sync_Engine {
             $product = wc_get_product($product_id);
             if (!$product) {
                 $message = 'Product not found locally, cannot restore';
-                $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+                $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
                 return [
                     'success' => false,
@@ -1990,7 +2025,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (empty($search_value)) {
             $message = 'Product has no SKU/slug, cannot restore on remote store';
-            $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2004,7 +2039,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($result)) {
             $message = 'Failed to search for product: ' . $result->get_error_message();
-            $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2016,7 +2051,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (!$remote_product) {
             $message = 'Product not found on remote store (nothing to restore)';
-            $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
 
             $this->logger->info('Product not found on remote store ' . $store_url . ': ' . $product_sku);
 
@@ -2032,7 +2067,7 @@ class WC_Multi_Store_Sync_Engine {
         // Check if product is already published (not in trash)
         if (isset($remote_product['status']) && $remote_product['status'] !== 'trash') {
             $message = 'Product already published on remote store (not in trash)';
-            $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             $this->logger->info('Product already published on remote store ' . $store_url . ': ' . $product_sku);
 
@@ -2053,7 +2088,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($update_result)) {
             $message = 'Failed to restore product: ' . $update_result->get_error_message();
-            $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'error', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             $this->logger->error('Failed to restore product ' . $product_sku . ' on ' . $store_url . ': ' . $message);
 
@@ -2065,7 +2100,7 @@ class WC_Multi_Store_Sync_Engine {
 
         $message = 'Product restored successfully';
 
-        $this->log_restoration_history($product_id, $product_sku, $store_url, $sync_source, 'success', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+        $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
         $this->logger->info($message . ': ' . $product_sku . ' on ' . $store_url);
 
@@ -2074,37 +2109,6 @@ class WC_Multi_Store_Sync_Engine {
             'action' => 'restored',
             'remote_id' => $remote_product_id,
         ];
-    }
-
-    /**
-     * Log restoration operation to history
-     *
-     * @param int $product_id Product ID
-     * @param string $product_sku Product SKU
-     * @param string $store_url Store URL
-     * @param string $sync_source Sync source
-     * @param string $status Status (success/error)
-     * @param string $message Message
-     * @param int|null $remote_product_id Remote product ID
-     * @param float $start_time Start time
-     * @param int $start_memory Start memory
-     * @param int $api_calls Number of API calls
-     */
-    private function log_restoration_history($product_id, $product_sku, $store_url, $sync_source, $status, $message, $remote_product_id, $start_time, $start_memory, $api_calls): void {
-        $this->log_operation_history([
-            'product_id' => $product_id,
-            'product_sku' => $product_sku,
-            'product_name' => 'Restored Product',
-            'store_url' => $store_url,
-            'sync_type' => 'restore_product',
-            'sync_source' => $sync_source,
-            'status' => $status,
-            'message' => $message,
-            'remote_product_id' => $remote_product_id,
-            'start_time' => $start_time,
-            'start_memory' => $start_memory,
-            'api_calls' => $api_calls,
-        ]);
     }
 
     /**
@@ -2122,6 +2126,16 @@ class WC_Multi_Store_Sync_Engine {
         // Initialize sync context (performance tracking + API client)
         $context = $this->initialize_sync_context($store_url, $store_config);
         ['start_time' => $start_time, 'start_memory' => $start_memory, 'api_calls' => $api_calls, 'api' => $api, 'settings' => $settings] = $context;
+        $log = [
+            'product_id' => $variation_id,
+            'product_sku' => $variation_sku,
+            'product_name' => 'Deleted Variation',
+            'store_url' => $store_url,
+            'sync_type' => 'delete_variation',
+            'sync_source' => $sync_source,
+            'start_time' => $start_time,
+            'start_memory' => $start_memory,
+        ];
 
         $deletion_mode = $settings['deletion_mode'] ?? 'trash';
 
@@ -2129,7 +2143,7 @@ class WC_Multi_Store_Sync_Engine {
         $parent_product = wc_get_product($parent_id);
         if (!$parent_product) {
             $message = 'Parent product not found locally';
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'error', $message, null, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2142,7 +2156,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (empty($parent_search_value)) {
             $message = 'Parent product has no SKU/slug, cannot find on remote store';
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'error', $message, null, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2156,7 +2170,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($result)) {
             $message = 'Failed to search for parent product: ' . $result->get_error_message();
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'error', $message, null, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2168,7 +2182,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (!$remote_parent) {
             $message = 'Parent product not found on remote store';
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'success', $message, null, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
 
             $this->logger->info('Parent product not found on remote store ' . $store_url . ': ' . $parent_search_value);
 
@@ -2187,7 +2201,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($remote_variations)) {
             $message = 'Failed to get variations: ' . $remote_variations->get_error_message();
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'error', $message, $remote_parent_id, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2206,7 +2220,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (!$remote_variation_id) {
             $message = 'Variation not found on remote store (nothing to delete)';
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'success', $message, $remote_parent_id, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
 
             $this->logger->info('Variation not found on remote store ' . $store_url . ': ' . $variation_sku);
 
@@ -2224,7 +2238,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($delete_result)) {
             $message = 'Failed to delete variation: ' . $delete_result->get_error_message();
-            $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'error', $message, $remote_parent_id, $remote_variation_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'remote_product_id' => $remote_variation_id, 'api_calls' => $api_calls]);
 
             $this->logger->error('Failed to delete variation ' . $variation_sku . ' from ' . $store_url . ': ' . $message);
 
@@ -2237,7 +2251,7 @@ class WC_Multi_Store_Sync_Engine {
         $action = $force_delete ? 'deleted permanently' : 'moved to trash';
         $message = 'Variation ' . $action . ' successfully';
 
-        $this->log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, 'success', $message, $remote_parent_id, $remote_variation_id, $start_time, $start_memory, $api_calls);
+        $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'remote_product_id' => $remote_variation_id, 'api_calls' => $api_calls]);
 
         $this->logger->info($message . ': ' . $variation_sku . ' from ' . $store_url);
 
@@ -2247,38 +2261,6 @@ class WC_Multi_Store_Sync_Engine {
             'remote_id' => $remote_variation_id,
             'remote_parent_id' => $remote_parent_id,
         ];
-    }
-
-    /**
-     * Log variation deletion operation to history
-     *
-     * @param int $variation_id Variation ID
-     * @param string $variation_sku Variation SKU
-     * @param string $store_url Store URL
-     * @param string $sync_source Sync source
-     * @param string $status Status (success/error)
-     * @param string $message Message
-     * @param int|null $remote_parent_id Remote parent product ID
-     * @param int|null $remote_variation_id Remote variation ID
-     * @param float $start_time Start time
-     * @param int $start_memory Start memory
-     * @param int $api_calls Number of API calls
-     */
-    private function log_variation_deletion_history($variation_id, $variation_sku, $store_url, $sync_source, $status, $message, $remote_parent_id, $remote_variation_id, $start_time, $start_memory, $api_calls): void {
-        $this->log_operation_history([
-            'product_id' => $variation_id,
-            'product_sku' => $variation_sku,
-            'product_name' => 'Deleted Variation',
-            'store_url' => $store_url,
-            'sync_type' => 'delete_variation',
-            'sync_source' => $sync_source,
-            'status' => $status,
-            'message' => $message,
-            'remote_product_id' => $remote_variation_id,
-            'start_time' => $start_time,
-            'start_memory' => $start_memory,
-            'api_calls' => $api_calls,
-        ]);
     }
 
     /**
@@ -2296,6 +2278,17 @@ class WC_Multi_Store_Sync_Engine {
         // Initialize sync context (performance tracking + API client)
         $context = $this->initialize_sync_context($store_url, $store_config);
         ['start_time' => $start_time, 'start_memory' => $start_memory, 'api_calls' => $api_calls, 'api' => $api, 'settings' => $settings] = $context;
+        $log = [
+            'product_id' => $product_id,
+            'product_sku' => $product_sku,
+            'product_name' => 'Status Change',
+            'store_url' => $store_url,
+            'sync_type' => 'status_change',
+            'sync_source' => $sync_source,
+            'start_time' => $start_time,
+            'start_memory' => $start_memory,
+        ];
+        $status_suffix = ' (to: ' . $new_status . ')';
 
         // Find the product on remote store by SKU
         $match_by = $settings['match_products_by'] ?? 'sku';
@@ -2318,7 +2311,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (empty($search_value)) {
             $message = 'Product has no SKU, cannot update status on remote store';
-            $this->log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message . $status_suffix, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2332,7 +2325,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($result)) {
             $message = 'Failed to search for product: ' . $result->get_error_message();
-            $this->log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message . $status_suffix, 'api_calls' => $api_calls]);
 
             return [
                 'success' => false,
@@ -2372,7 +2365,7 @@ class WC_Multi_Store_Sync_Engine {
                 }
 
                 $message = 'Product not found on remote store (queued full sync to create)';
-                $this->log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, 'success', $message, null, $start_time, $start_memory, $api_calls);
+                $this->log_operation_history($log + ['status' => 'success', 'message' => $message . $status_suffix, 'api_calls' => $api_calls]);
 
                 return [
                     'success' => true,
@@ -2383,7 +2376,7 @@ class WC_Multi_Store_Sync_Engine {
             }
 
             $message = 'Product not found on remote store (cannot update status)';
-            $this->log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, 'error', $message, null, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message . $status_suffix, 'api_calls' => $api_calls]);
 
             $this->logger->warning('Product not found on remote store ' . $store_url . ': ' . $product_sku);
 
@@ -2405,7 +2398,7 @@ class WC_Multi_Store_Sync_Engine {
 
         if (is_wp_error($update_result)) {
             $message = 'Failed to update product status: ' . $update_result->get_error_message();
-            $this->log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, 'error', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+            $this->log_operation_history($log + ['status' => 'error', 'message' => $message . $status_suffix, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
             $this->logger->error('Failed to update product status for ' . $product_sku . ' on ' . $store_url . ': ' . $message);
 
@@ -2417,7 +2410,7 @@ class WC_Multi_Store_Sync_Engine {
 
         $message = 'Product status updated successfully to "' . $new_status . '"';
 
-        $this->log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, 'success', $message, $remote_product_id, $start_time, $start_memory, $api_calls);
+        $this->log_operation_history($log + ['status' => 'success', 'message' => $message . $status_suffix, 'remote_product_id' => $remote_product_id, 'api_calls' => $api_calls]);
 
         $this->logger->info($message . ': ' . $product_sku . ' on ' . $store_url);
 
@@ -2427,37 +2420,5 @@ class WC_Multi_Store_Sync_Engine {
             'remote_id' => $remote_product_id,
             'new_status' => $new_status,
         ];
-    }
-
-    /**
-     * Log status change operation to history
-     *
-     * @param int $product_id Product ID
-     * @param string $product_sku Product SKU
-     * @param string $new_status New status
-     * @param string $store_url Store URL
-     * @param string $sync_source Sync source
-     * @param string $status Status (success/error)
-     * @param string $message Message
-     * @param int|null $remote_product_id Remote product ID
-     * @param float $start_time Start time
-     * @param int $start_memory Start memory
-     * @param int $api_calls Number of API calls
-     */
-    private function log_status_change_history($product_id, $product_sku, $new_status, $store_url, $sync_source, $status, $message, $remote_product_id, $start_time, $start_memory, $api_calls): void {
-        $this->log_operation_history([
-            'product_id' => $product_id,
-            'product_sku' => $product_sku,
-            'product_name' => 'Status Change',
-            'store_url' => $store_url,
-            'sync_type' => 'status_change',
-            'sync_source' => $sync_source,
-            'status' => $status,
-            'message' => $message . ' (to: ' . $new_status . ')',
-            'remote_product_id' => $remote_product_id,
-            'start_time' => $start_time,
-            'start_memory' => $start_memory,
-            'api_calls' => $api_calls,
-        ]);
     }
 }

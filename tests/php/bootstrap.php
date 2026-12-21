@@ -18,6 +18,10 @@ if (!file_exists($autoloader)) {
 
 require_once $autoloader;
 
+// The whole suite runs in one process and peaks near PHP's default 128M, which
+// trips the queue processor's memory guard in unrelated tests.
+ini_set('memory_limit', '512M');
+
 // Define plugin version constant
 if (!defined('WC_MSS_VERSION')) {
     define('WC_MSS_VERSION', '3.1.0');
@@ -107,6 +111,8 @@ if (!function_exists('is_wp_error')) {
     }
 }
 
+require_once __DIR__ . '/traits.php';
+
 /**
  * Base test case with Brain Monkey setup
  */
@@ -163,6 +169,10 @@ abstract class WC_Multi_Store_TestCase extends \PHPUnit\Framework\TestCase
      */
     protected function setUpWpMocks(): void
     {
+        // API retry backoff, rate limiting and queue throttling must not really
+        // sleep (see tests/php/patchwork.json, which makes usleep redefinable).
+        Monkey\Functions\when('usleep')->justReturn(null);
+
         $cache_generation = 0;
         Monkey\Functions\when('wp_generate_uuid4')->alias(static function () use (&$cache_generation): string {
             return 'test-cache-generation-' . ++$cache_generation;
@@ -373,7 +383,6 @@ require_once $plugin_root . '/includes/settings.php';
 require_once $plugin_root . '/includes/logger.php';
 require_once $plugin_root . '/includes/product-transformer.php';
 require_once $plugin_root . '/includes/product-extractor.php';
-require_once $plugin_root . '/includes/api-client.php';
 require_once $plugin_root . '/includes/queue-manager.php';
 require_once $plugin_root . '/includes/circuit-breaker.php';
 require_once $plugin_root . '/includes/queue-table.php';
@@ -440,6 +449,17 @@ if (!class_exists('WP_CLI')) {
     }
 }
 require_once $plugin_root . '/includes/cli-commands.php';
+
+// Loaded last, after Patchwork: only files included from here on have their
+// calls to usleep intercepted (see patchwork.json). Loading Patchwork earlier
+// would instrument every plugin file for the sake of this one.
+// Patchwork caches the files it instruments (see patchwork.json); without the
+// cache every #[RunInSeparateProcess] child re-instruments all of them.
+if (!is_dir($plugin_root . '/.phpunit.cache/patchwork')) {
+    mkdir($plugin_root . '/.phpunit.cache/patchwork', 0777, true);
+}
+require_once $plugin_root . '/vendor/antecedent/patchwork/Patchwork.php';
+require_once $plugin_root . '/includes/api-client.php';
 
 // Note: order-sync.php is NOT loaded here because it has file-level add_action().
 // Tests that need it load it in their own setUp() after Brain Monkey is initialized.

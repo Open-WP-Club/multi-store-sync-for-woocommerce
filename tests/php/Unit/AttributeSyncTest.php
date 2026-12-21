@@ -47,6 +47,10 @@ if (!class_exists('WC_MSS_Attribute_Test_API_Client_Stub')) {
 
         public function __construct() {}
 
+        public function get_store_url(): string {
+            return 'https://store1.com';
+        }
+
         public function get(string $endpoint, array $params = []): array|\WP_Error {
             return ($this->get_handler)($endpoint, $params);
         }
@@ -67,12 +71,25 @@ if (!class_exists('WC_MSS_Attribute_Test_API_Client_Stub')) {
 
 class AttributeSyncTest extends WC_Multi_Store_TestCase
 {
+    /** @var array<string, mixed> in-memory transient store */
+    private array $transients = [];
+
     protected function setUp(): void
     {
         parent::setUp();
 
         WC_Multi_Store_Settings::clear_static_cache();
 
+        $this->transients = [];
+        Functions\when('get_transient')->alias(fn($key) => $this->transients[$key] ?? false);
+        Functions\when('set_transient')->alias(function ($key, $value) {
+            $this->transients[$key] = $value;
+            return true;
+        });
+        Functions\when('delete_transient')->alias(function ($key) {
+            unset($this->transients[$key]);
+            return true;
+        });
         Functions\when('add_action')->justReturn(true);
         Functions\when('get_option')->alias(function ($opt, $default = null) {
             return match ($opt) {
@@ -250,6 +267,98 @@ class AttributeSyncTest extends WC_Multi_Store_TestCase
 
         $this->assertTrue($result);
         $this->assertTrue($putCalled);
+    }
+
+    // ─── remote attribute list cache ────────────────────────────────────────
+
+    /** Client that serves $remote as the attribute list and counts list requests. */
+    private function listingClient(array &$remote, int &$lists): WC_MSS_Attribute_Test_API_Client_Stub
+    {
+        $client = $this->makeClient();
+        $client->get_handler = function ($ep) use (&$remote, &$lists) {
+            if ($ep !== 'products/attributes') {
+                return [];
+            }
+            $lists++;
+            return $remote;
+        };
+        $client->post_handler = fn() => ['id' => 99];
+        return $client;
+    }
+
+    public function test_second_attribute_lookup_makes_no_http_call(): void
+    {
+        $remote = [['id' => 5, 'slug' => 'pa_color']];
+        $lists = 0;
+        $client = $this->listingClient($remote, $lists);
+
+        $this->assertTrue($this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'red']));
+        $this->assertTrue($this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'blue']));
+        $this->assertSame(1, $lists);
+    }
+
+    public function test_cached_miss_refetches_instead_of_concluding_missing(): void
+    {
+        $remote = [['id' => 5, 'slug' => 'pa_color']];
+        $lists = 0;
+        $client = $this->listingClient($remote, $lists);
+        $this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'red']);
+
+        $remote[] = ['id' => 6, 'slug' => 'pa_size'];
+
+        $this->assertTrue($this->makeSync()->sync_term_to_store($client, 'size', ['slug' => 'xl']));
+        $this->assertSame(2, $lists);
+    }
+
+    public function test_attribute_create_invalidates_cache(): void
+    {
+        $remote = [['id' => 5, 'slug' => 'pa_color']];
+        $lists = 0;
+        $client = $this->listingClient($remote, $lists);
+        $this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'red']);
+        $this->assertCount(1, $this->transients);
+
+        $this->assertTrue($this->makeSync()->sync_attribute_to_store($client, ['slug' => 'size']));
+
+        $this->assertSame([], $this->transients);
+    }
+
+    public function test_attribute_write_ignores_stale_cache(): void
+    {
+        $remote = [['id' => 5, 'slug' => 'pa_color']];
+        $lists = 0;
+        $client = $this->listingClient($remote, $lists);
+        $this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'red']);
+
+        $remote = [['id' => 8, 'slug' => 'pa_color']];
+        $put = null;
+        $client->put_handler = function ($ep) use (&$put) {
+            $put = $ep;
+            return ['id' => 8];
+        };
+        $this->makeSync()->sync_attribute_to_store($client, ['slug' => 'color']);
+
+        $this->assertSame('products/attributes/8', $put);
+    }
+
+    public function test_failed_term_call_drops_possibly_stale_attribute_id(): void
+    {
+        $remote = [['id' => 5, 'slug' => 'pa_color']];
+        $lists = 0;
+        $client = $this->listingClient($remote, $lists);
+        $client->post_handler = fn() => new WP_Error('woocommerce_rest_taxonomy_invalid', 'Gone');
+
+        $this->assertFalse($this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'red']));
+        $this->assertSame([], $this->transients);
+    }
+
+    public function test_attribute_lookup_error_is_not_cached(): void
+    {
+        $client = $this->makeClient();
+        $client->get_handler = fn() => new WP_Error('offline', 'Offline');
+
+        $this->assertFalse($this->makeSync()->sync_term_to_store($client, 'color', ['slug' => 'red']));
+        $this->assertSame([], $this->transients);
     }
 
     // ─── ajax_toggle() ──────────────────────────────────────────────────────

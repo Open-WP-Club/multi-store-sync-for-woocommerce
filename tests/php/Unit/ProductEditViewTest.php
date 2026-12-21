@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class ProductEditViewTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Captures_Output;
+
     private WC_Multi_Store_Product_Edit $editor;
 
     /** @var list<array{0: int, 1: string, 2: mixed}> update_post_meta() calls. */
@@ -75,17 +77,6 @@ class ProductEditViewTest extends WC_Multi_Store_TestCase
     private function post(int $id): WP_Post
     {
         return new WP_Post(['ID' => $id, 'post_type' => 'product']);
-    }
-
-    private function capture(callable $fn): string
-    {
-        ob_start();
-        try {
-            $fn();
-        } finally {
-            $html = (string) ob_get_clean();
-        }
-        return $html;
     }
 
     private function stub_meta_writes(): void

@@ -1,9 +1,9 @@
 <?php
 /**
- * Tests for the thin history-logging wrappers in WC_Multi_Store_Sync_Engine
+ * Tests for history logging of the non-sync operations in WC_Multi_Store_Sync_Engine
  * (deletion, orphan deletion, restoration, variation deletion, status change).
  *
- * Each wrapper must map its arguments onto the right sync_type / product_name
+ * Each operation must map its data onto the right sync_type / product_name
  * and persist the row through WC_Multi_Store_Sync_History::log_sync().
  */
 
@@ -50,68 +50,110 @@ class SyncEngineHistoryLoggingTest extends WC_Multi_Store_TestCase
         $this->engine = new WC_Multi_Store_Sync_Engine();
     }
 
-    private function invoke(string $method, array $args): void
+    private const STORE = 'https://s.com';
+    private const CONFIG = ['consumer_key' => 'ck', 'consumer_secret' => 'cs'];
+
+    /** Fake the remote store: $get handles reads, $write handles PUT/DELETE. */
+    private function remote(callable $get, int $writeCode = 200, array $writeBody = ['id' => 1]): void
     {
-        (new ReflectionMethod($this->engine, $method))->invokeArgs($this->engine, $args);
+        $response = fn(int $code, array $body) => ['response' => ['code' => $code], 'body' => json_encode($body)];
+        Functions\when('wp_remote_get')->alias(fn($url) => $response(200, $get($url)));
+        Functions\when('wp_remote_request')->justReturn($response($writeCode, $writeBody));
+        Functions\when('wp_remote_retrieve_response_code')->alias(fn($r) => $r['response']['code']);
+        Functions\when('wp_remote_retrieve_body')->alias(fn($r) => $r['body']);
+        Functions\when('wp_remote_retrieve_header')->justReturn('');
+        Functions\when('wp_remote_retrieve_headers')->justReturn(new \ArrayObject());
+        Functions\when('wp_json_encode')->alias(fn($data) => json_encode($data));
+        Functions\when('add_query_arg')->alias(fn($args, $url) => $url . '?' . http_build_query($args));
+        Functions\when('trailingslashit')->alias(fn($v) => rtrim($v, '/') . '/');
+        Functions\when('get_transient')->justReturn(false);
+        Functions\when('set_transient')->justReturn(true);
+        Functions\when('delete_transient')->justReturn(true);
     }
 
-    public function test_log_deletion_history_maps_fields(): void
+    public function test_deletion_history_maps_fields(): void
     {
-        $this->invoke('log_deletion_history', [
-            12, 'SKU-12', 'https://s.com', 'hook', 'success', 'Deleted OK', 345,
-            microtime(true) - 0.2, memory_get_usage(true), 4,
-        ]);
+        $this->remote(fn() => [['id' => 345]]);
+
+        $this->engine->delete_product_from_store(12, 'SKU-12', self::STORE, self::CONFIG, 'hook');
 
         $this->assertSame(1, $this->insertCount);
         $this->assertStringEndsWith('wc_mss_sync_history', $this->row['table']);
         $this->assertSame(12, $this->row['product_id']);
         $this->assertSame('SKU-12', $this->row['product_sku']);
         $this->assertSame('Deleted Product', $this->row['product_name']);
+        $this->assertSame(self::STORE, $this->row['store_url']);
         $this->assertSame('delete_product', $this->row['sync_type']);
         $this->assertSame('hook', $this->row['sync_source']);
         $this->assertSame('success', $this->row['status']);
-        $this->assertSame('Deleted OK', $this->row['message']);
+        $this->assertSame('Product moved to trash successfully', $this->row['message']);
         $this->assertSame(345, $this->row['remote_product_id']);
-        $this->assertSame(4, $this->row['api_calls']);
-        $this->assertGreaterThanOrEqual(200, $this->row['duration_ms']);
+        $this->assertSame(2, $this->row['api_calls']);
     }
 
-    public function test_log_orphan_deletion_history_uses_orphan_type_and_name(): void
+    public function test_orphan_deletion_history_uses_orphan_type_and_name(): void
     {
-        $this->invoke('log_orphan_deletion_history', [
-            0, '', 'https://s.com', 'orphan_cleanup', 'error', 'Remote refused', null,
-            microtime(true), memory_get_usage(true), 1,
-        ]);
+        $this->remote(fn() => [], 400, ['message' => 'Remote refused']);
+
+        $this->engine->delete_orphan_product_from_store(0, '', 50, self::STORE, self::CONFIG);
 
         $this->assertSame('delete_orphan', $this->row['sync_type']);
         $this->assertSame('Orphan Product', $this->row['product_name']);
         $this->assertSame('orphan_cleanup', $this->row['sync_source']);
         $this->assertSame('error', $this->row['status']);
-        $this->assertSame('Remote refused', $this->row['message']);
+        $this->assertStringContainsString('Remote refused', $this->row['message']);
+        $this->assertSame(50, $this->row['remote_product_id']);
+        $this->assertSame(1, $this->row['api_calls']);
+
+        // Without a remote ID or SKU nothing is called and no remote ID is recorded.
+        $this->engine->delete_orphan_product_from_store(0, '', 0, self::STORE, self::CONFIG);
+
         $this->assertNull($this->row['remote_product_id']);
+        $this->assertSame(0, $this->row['api_calls']);
     }
 
-    public function test_log_restoration_history_uses_restore_type(): void
+    public function test_orphan_lookup_without_remote_id_searches_by_sku_even_when_matching_by_slug(): void
     {
-        $this->invoke('log_restoration_history', [
-            77, 'R-77', 'https://s.com', 'manual', 'success', 'Restored', 900,
-            microtime(true), memory_get_usage(true), 2,
-        ]);
+        Functions\when('get_option')->alias(fn($option, $default = false) => $option === 'wc_multi_store_sync_settings'
+            ? ['enabled' => true, 'auth_method' => 'query_string', 'match_products_by' => 'slug']
+            : $default);
+        WC_Multi_Store_Settings::clear_static_cache();
+        $urls = [];
+        $this->remote(function ($url) use (&$urls) {
+            $urls[] = $url;
+            return [];
+        });
+
+        (new WC_Multi_Store_Sync_Engine())->delete_orphan_product_from_store(0, 'SKU-9', 0, self::STORE, self::CONFIG);
+
+        $this->assertStringContainsString('sku=SKU-9', $urls[0]);
+        $this->assertStringNotContainsString('slug=', $urls[0]);
+    }
+
+    public function test_restoration_history_uses_restore_type(): void
+    {
+        $this->remote(fn() => [['id' => 900, 'status' => 'trash']]);
+
+        $this->engine->restore_product_on_store(77, 'R-77', self::STORE, self::CONFIG);
 
         $this->assertSame('restore_product', $this->row['sync_type']);
         $this->assertSame('Restored Product', $this->row['product_name']);
         $this->assertSame(77, $this->row['product_id']);
         $this->assertSame('R-77', $this->row['product_sku']);
         $this->assertSame(900, $this->row['remote_product_id']);
+        $this->assertSame(2, $this->row['api_calls']);
     }
 
-    public function test_log_variation_deletion_records_variation_not_parent_id(): void
+    public function test_variation_deletion_records_variation_not_parent_id(): void
     {
-        // Signature: ..., $remote_parent_id, $remote_variation_id, ...
-        $this->invoke('log_variation_deletion_history', [
-            301, 'VAR-301', 'https://s.com', 'webhook', 'success', 'Variation removed', 555, 666,
-            microtime(true), memory_get_usage(true), 3,
-        ]);
+        $parent = \Mockery::mock('WC_Product');
+        $parent->shouldReceive('get_sku')->andReturn('PARENT');
+        Functions\when('wc_get_product')->justReturn($parent);
+        $this->remote(fn($url) => str_contains($url, 'variations')
+            ? [['id' => 666, 'sku' => 'VAR-301']]
+            : [['id' => 555]]);
+
+        $this->engine->delete_variation_from_store(301, 'VAR-301', 300, self::STORE, self::CONFIG, 'webhook');
 
         $this->assertSame('delete_variation', $this->row['sync_type']);
         $this->assertSame('Deleted Variation', $this->row['product_name']);
@@ -122,17 +164,20 @@ class SyncEngineHistoryLoggingTest extends WC_Multi_Store_TestCase
     }
 
     #[DataProvider('statuses')]
-    public function test_log_status_change_history_appends_new_status_to_message(string $newStatus): void
+    public function test_status_change_history_appends_new_status_to_message(string $newStatus): void
     {
-        $this->invoke('log_status_change_history', [
-            9, 'S-9', $newStatus, 'https://s.com', 'manual', 'success', 'Status updated', 123,
-            microtime(true), memory_get_usage(true), 1,
-        ]);
+        $this->remote(fn() => [['id' => 123]]);
+
+        $this->engine->update_product_status_on_store(9, 'S-9', $newStatus, self::STORE, self::CONFIG);
 
         $this->assertSame('status_change', $this->row['sync_type']);
         $this->assertSame('Status Change', $this->row['product_name']);
-        $this->assertSame('Status updated (to: ' . $newStatus . ')', $this->row['message']);
+        $this->assertSame(
+            'Product status updated successfully to "' . $newStatus . '" (to: ' . $newStatus . ')',
+            $this->row['message']
+        );
         $this->assertSame(123, $this->row['remote_product_id']);
+        $this->assertSame(2, $this->row['api_calls']);
     }
 
     /** @return array<string, array{string}> */
@@ -146,11 +191,12 @@ class SyncEngineHistoryLoggingTest extends WC_Multi_Store_TestCase
         ];
     }
 
-    public function test_wrappers_compute_memory_and_duration_metrics(): void
+    public function test_history_computes_memory_and_duration_metrics(): void
     {
-        $this->invoke('log_deletion_history', [
-            1, 'A', 'https://s.com', 'manual', 'success', 'm', 1,
-            microtime(true) - 1.0, memory_get_usage(true), 0,
+        (new ReflectionMethod($this->engine, 'log_operation_history'))->invoke($this->engine, [
+            'product_id' => 1, 'store_url' => self::STORE, 'sync_type' => 'delete_product',
+            'sync_source' => 'manual', 'status' => 'success', 'message' => 'm',
+            'start_time' => microtime(true) - 1.0, 'start_memory' => memory_get_usage(true), 'api_calls' => 0,
         ]);
 
         $this->assertGreaterThanOrEqual(1000, $this->row['duration_ms']);

@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 class WcSettingsIntegrationHandlersTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Captures_Output;
+
     private WC_Multi_Store_Settings_Integration $integration;
 
     /** @var array<string, mixed> Simulated wp_options table. */
@@ -110,17 +112,6 @@ class WcSettingsIntegrationHandlersTest extends WC_Multi_Store_TestCase
             }
         }
         return $found;
-    }
-
-    private function capture(callable $fn): string
-    {
-        ob_start();
-        try {
-            $fn();
-        } finally {
-            $html = (string) ob_get_clean();
-        }
-        return $html;
     }
 
     // ─── require_manage_capability ─────────────────

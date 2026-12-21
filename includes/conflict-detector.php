@@ -290,20 +290,6 @@ class WC_Multi_Store_Conflict_Detector {
     }
 
     /**
-     * Delete the stored hash for a product/store (e.g. after product deletion)
-     */
-    public static function delete_hash(int $local_product_id, string $store_url): void {
-        global $wpdb;
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Conflict state uses custom tables; cached hashes or decisions could resolve the wrong product state.
-        $wpdb->delete(
-            $wpdb->prefix . self::HASHES_TABLE,
-            ['local_product_id' => $local_product_id, 'store_url_hash' => md5($store_url)],
-            ['%d', '%s']
-        );
-    }
-
-    /**
      * Get stored hash for a product/store combination
      */
     private static function get_stored_hash(int $local_product_id, string $store_url): ?string {

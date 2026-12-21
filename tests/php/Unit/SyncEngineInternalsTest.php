@@ -1,7 +1,7 @@
 <?php
 /**
  * Tests for private WC_Multi_Store_Sync_Engine helpers that had no direct coverage:
- * initialize_sync_context, log_operation_history / log_sync_history,
+ * initialize_sync_context, log_operation_history,
  * maybe_purge_remote_cache and queue_full_sync_for_missing_product.
  *
  * The engine builds its collaborators internally, so the private methods are
@@ -167,7 +167,7 @@ class SyncEngineInternalsTest extends WC_Multi_Store_TestCase
         $this->assertSame(0, $this->remoteCalls[0][2]['redirection'] ?? null, 'Purge requests must set redirection => 0');
     }
 
-    // ---- log_operation_history / log_sync_history -------------------------
+    // ---- log_operation_history -------------------------
 
     private function historyDb(?array &$captured): \Mockery\MockInterface
     {
@@ -182,7 +182,7 @@ class SyncEngineInternalsTest extends WC_Multi_Store_TestCase
         return $wpdb;
     }
 
-    public function test_log_sync_history_records_product_details_and_metrics(): void
+    public function test_log_operation_history_records_product_details_and_metrics(): void
     {
         Functions\when('absint')->alias(fn($v) => abs((int) $v));
         Functions\when('sanitize_textarea_field')->returnArg();
@@ -190,10 +190,11 @@ class SyncEngineInternalsTest extends WC_Multi_Store_TestCase
         $row = null;
         $this->historyDb($row);
 
-        $this->invoke('log_sync_history', [
-            $this->product(), 'https://s.com', 'full_product', 'manual', 'success', 'ok', 99,
-            microtime(true) - 0.5, memory_get_usage(true), 3,
-        ]);
+        $this->invoke('log_operation_history', [[
+            'product' => $this->product(), 'store_url' => 'https://s.com', 'sync_type' => 'full_product',
+            'sync_source' => 'manual', 'status' => 'success', 'message' => 'ok', 'remote_product_id' => 99,
+            'start_time' => microtime(true) - 0.5, 'start_memory' => memory_get_usage(true), 'api_calls' => 3,
+        ]]);
 
         $this->assertSame(42, $row['product_id']);
         $this->assertSame('SKU-42', $row['product_sku']);

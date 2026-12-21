@@ -4,7 +4,7 @@
  *
  * Covers: check_for_conflicts, calculate_hash (indirectly), identify_changed_fields,
  *         resolve_conflict, resolve_all, get_conflicts,
- *         get_stats, maybe_migrate_from_options, store_hash, delete_hash.
+ *         get_stats, maybe_migrate_from_options, store_hash.
  */
 
 use Brain\Monkey;
@@ -1182,37 +1182,6 @@ class ConflictDetectorTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString('ON DUPLICATE KEY UPDATE', (string) $capturedSql);
     }
 
-    // =========================================================================
-    // delete_hash
-    // =========================================================================
-
-    public function test_delete_hash_calls_wpdb_delete(): void
-    {
-        global $wpdb;
-        $wpdb             = \Mockery::mock('wpdb');
-        $wpdb->prefix     = 'wp_';
-        $wpdb->last_error = '';
-
-        $capturedTable = null;
-        $capturedWhere = null;
-
-        $wpdb->shouldReceive('delete')
-            ->once()
-            ->withArgs(function ($table, $where) use (&$capturedTable, &$capturedWhere) {
-                $capturedTable = $table;
-                $capturedWhere = $where;
-                return true;
-            })
-            ->andReturn(1);
-
-        WC_Multi_Store_Conflict_Detector::delete_hash(42, 'https://remote.store');
-
-        $this->assertSame('wp_wc_mss_conflict_hashes', $capturedTable);
-        $this->assertArrayHasKey('local_product_id', $capturedWhere);
-        $this->assertSame(42, $capturedWhere['local_product_id']);
-        $this->assertArrayHasKey('store_url_hash', $capturedWhere);
-        $this->assertSame(md5('https://remote.store'), $capturedWhere['store_url_hash']);
-    }
     public function test_worker_rejects_wrong_target_and_inactive_store_without_syncing(): void
     {
         global $wpdb;

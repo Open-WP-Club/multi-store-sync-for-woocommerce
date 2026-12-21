@@ -1,7 +1,7 @@
 <?php
 /**
  * Extended unit tests for WC_Multi_Store_Webhook_Logger
- * Tests get_logs, get_stats, log_stock_synced, log_validation_error, delete methods
+ * Tests get_logs, get_stats, log_validation_error, delete methods
  */
 
 use Brain\Monkey;
@@ -16,26 +16,6 @@ class WebhookLoggerExtendedTest extends WC_Multi_Store_TestCase
         Functions\when('get_option')->justReturn(false);
         Functions\when('current_time')->justReturn('2024-01-15 12:00:00');
         Functions\when('wp_json_encode')->alias(fn($data) => json_encode($data));
-    }
-
-    // ── log_stock_synced ─────────────────────────────────────────
-
-    public function test_log_stock_synced(): void
-    {
-        global $wpdb;
-        $wpdb = \Mockery::mock('wpdb');
-        $wpdb->prefix = 'wp_';
-        $wpdb->insert_id = 5;
-        $wpdb->shouldReceive('insert')->once()->andReturn(1);
-
-        $result = WC_Multi_Store_Webhook_Logger::log_stock_synced(
-            42,
-            'SKU-SYNC',
-            25,
-            'https://store1.com'
-        );
-
-        $this->assertEquals(5, $result);
     }
 
     // ── log_validation_error ─────────────────────────────────────

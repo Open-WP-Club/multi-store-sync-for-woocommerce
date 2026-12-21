@@ -10,6 +10,8 @@ require_once dirname(__DIR__, 3) . '/includes/store-form-renderer.php';
 
 class StoreFormRendererTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Captures_Output;
+
     private const HOSTILE = '"><script>alert(1)</script>\'';
 
     protected function setUp(): void
@@ -42,17 +44,6 @@ class StoreFormRendererTest extends WC_Multi_Store_TestCase
                 return $out;
             }
         );
-    }
-
-    private function capture(callable $fn): string
-    {
-        ob_start();
-        try {
-            $fn();
-        } finally {
-            $html = (string) ob_get_clean();
-        }
-        return $html;
     }
 
     /**

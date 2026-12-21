@@ -296,7 +296,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // Batch prefetch: build_remote_index() / load_search_values_for_products()
+    // Batch prefetch: scan_verification_catalog() index / load_search_values_for_products()
     // / prefetch_remote_batch_data() — the N×M → batched API call fix.
     // These reuse the same installFakeApiClient()/mockLocalSkuLookup()-style
     // helpers as the ghost-scan tests above, since both features stream a
@@ -327,8 +327,9 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $prop->setValue(null, []);
     }
 
-    public function test_build_remote_index_streams_catalog_into_sku_map(): void
+    public function test_catalog_index_streams_catalog_into_sku_map(): void
     {
+        $this->mockLocalSkuLookup([]);
         $this->installFakeApiClient('https://store1.com', function (array $params, callable $cb) {
             $cb([
                 ['id' => 10, 'sku' => 'SKU-A', 'slug' => 'a'],
@@ -337,12 +338,10 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
             return null;
         });
 
-        $method = new ReflectionMethod(WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class, 'build_remote_index');
-        $index = $method->invoke(
-            null,
+        $index = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::scan_verification_catalog(
             ['https://store1.com' => ['name' => 'Store 1', 'consumer_key' => 'k', 'consumer_secret' => 's']],
             'sku'
-        );
+        )['index'];
 
         $this->assertSame(['SKU-A' => 10, 'SKU-B' => 20], $index['https://store1.com']);
     }
@@ -410,18 +409,17 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $this->assertSame(5, $fetcher::get_remote_product($product, 'https://store1.com', [])->stock_quantity);
     }
 
-    public function test_build_remote_index_omits_store_on_stream_error(): void
+    public function test_catalog_index_omits_store_on_stream_error(): void
     {
+        $this->mockLocalSkuLookup([]);
         $this->installFakeApiClient('https://store1.com', function () {
             return new WP_Error('http_error', 'timeout');
         });
 
-        $method = new ReflectionMethod(WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class, 'build_remote_index');
-        $index = $method->invoke(
-            null,
+        $index = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::scan_verification_catalog(
             ['https://store1.com' => ['name' => 'Store 1', 'consumer_key' => 'k', 'consumer_secret' => 's']],
             'sku'
-        );
+        )['index'];
 
         // Store must be entirely absent (not an empty array) so
         // prefetch_remote_batch_data()/get_remote_product() fall back to
