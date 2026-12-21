@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.6.3
+
+- Fix orphan cleanup on stores that match products by slug: when the remote product ID is unknown, the lookup now searches by SKU.
+- Cache the remote global attribute list per store for up to one hour during attribute term sync.
+- Keep development files out of the release ZIP.
+- Internal cleanup: removed unused methods, split the single-store product sync into smaller steps, and made the PHP test suite faster.
+
 ## 5.6.2
 
 - Reduce repeated settings processing, email notification settings reads, and stock allocation setup during discrepancy rechecks.
