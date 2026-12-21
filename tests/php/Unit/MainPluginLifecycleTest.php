@@ -64,6 +64,9 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
             unset($this->options[$key]);
             return true;
         });
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', 'unit_tests');
+        }
         Functions\when('wp_generate_password')->alias(fn(int $length = 12) => str_repeat('x', $length));
         Functions\when('wp_generate_uuid4')->justReturn('00000000-0000-4000-8000-000000000000');
         Functions\when('wc_get_logger')->justReturn(new class ($this->logged) {
@@ -83,10 +86,25 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
         global $wpdb;
         $wpdb = new class ($test) extends wpdb {
             public string $prefix = 'wp_';
+            public string $options = 'wp_options';
+
+            /** @var list<string> */
+            public array $queries = [];
 
             public function __construct(private object $test)
             {
             }
+            public function prepare(string $query, mixed ...$args): string
+            {
+                return $query;
+            }
+
+            public function get_var(string $query): mixed
+            {
+                $this->queries[] = $query;
+                return str_contains($query, 'SELECT option_value') ? $this->test->storedDatabaseVersion() : '1';
+            }
+
             public function get_charset_collate(): string
             {
                 $this->test->tableCreated();
@@ -95,6 +113,11 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
         };
 
         $this->ensureDbDeltaAvailable();
+    }
+
+    public function storedDatabaseVersion(): mixed
+    {
+        return $this->options['wc_mss_db_version'] ?? null;
     }
 
     /** Public so the anonymous wpdb can reach it. */
@@ -177,28 +200,48 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
 
         $this->subject()->maybe_upgrade_database();
 
-        $this->assertSame(9, $this->tablesCreated);
-        $this->assertSame('1.9', $this->updatedOptions['wc_mss_db_version']);
-        $this->assertContains('Database upgraded to version 1.9', $this->loggedMessages());
+        $this->assertSame(10, $this->tablesCreated);
+        $this->assertSame('1.10', $this->updatedOptions['wc_mss_db_version']);
+        $this->assertContains('Database upgraded to version 1.10', $this->loggedMessages());
     }
 
     public function test_older_schema_is_upgraded(): void
     {
         Functions\when('is_admin')->justReturn(true);
-        $this->options['wc_mss_db_version'] = '1.8';
+        $this->options['wc_mss_db_version'] = '1.9';
 
         $this->subject()->maybe_upgrade_database();
 
-        $this->assertSame(9, $this->tablesCreated);
-        $this->assertSame('1.9', $this->options['wc_mss_db_version']);
+        $this->assertSame(10, $this->tablesCreated);
+        $this->assertSame('1.10', $this->options['wc_mss_db_version']);
+    }
+
+    public function test_upgrade_rechecks_the_persisted_version_under_lock(): void
+    {
+        Functions\when('is_admin')->justReturn(true);
+        Functions\when('get_option')->alias(
+            static fn (string $key, mixed $default = false) => $key === 'wc_mss_db_version' ? '1.9' : $default
+        );
+        $this->options['wc_mss_db_version'] = '1.10';
+
+        $this->subject()->maybe_upgrade_database();
+
+        global $wpdb;
+        $this->assertSame(0, $this->tablesCreated);
+        $this->assertSame([], $this->updatedOptions);
+        $this->assertSame([
+            'SELECT GET_LOCK(%s, 0)',
+            "SELECT option_value FROM wp_options WHERE option_name = 'wc_mss_db_version'",
+            'SELECT RELEASE_LOCK(%s)',
+        ], $wpdb->queries);
     }
 
     public static function currentVersionProvider(): array
     {
         return [
-            'exactly current' => ['1.9'],
+            'exactly current' => ['1.10'],
             'newer (downgrade of plugin)' => ['2.0'],
-            'two-digit minor sorts after 1.9' => ['1.10'],
+            'later minor version' => ['1.11'],
         ];
     }
 
@@ -223,7 +266,7 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
 
         $this->subject()->activate();
 
-        $this->assertSame(10, $this->tablesCreated, 'the 9 upgradable tables plus the conflict-detector table');
+        $this->assertSame(10, $this->tablesCreated, 'activation shares the upgrade table list');
     }
 
     public function test_activation_seeds_every_settings_option_disabled_by_default(): void

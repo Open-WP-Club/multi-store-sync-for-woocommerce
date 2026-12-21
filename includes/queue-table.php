@@ -27,7 +27,7 @@ class WC_Multi_Store_Queue_Table {
     /**
      * Create queue table
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::TABLE_NAME;
@@ -59,13 +59,16 @@ class WC_Multi_Store_Queue_Table {
             KEY idx_store_status (store_url(191), status)
         ) {$charset_collate}";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
 
         // Store DB version
         update_option('wc_mss_queue_db_version', self::DB_VERSION);
 
         WC_Multi_Store_Logger::write('Queue table created/upgraded successfully');
+
+        return true;
     }
 
     /**
@@ -187,13 +190,16 @@ class WC_Multi_Store_Queue_Table {
 
             if (!empty($update_data)) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Queue state uses a custom table; cached reads could duplicate work or miss a concurrent status transition.
-                $wpdb->update(
+                $updated = $wpdb->update(
                     $table_name,
                     $update_data,
                     ['id' => $existing_id],
                     $update_format,
                     ['%d']
                 );
+                if ($updated === false) {
+                    return false;
+                }
             }
             return $existing_id;
         }

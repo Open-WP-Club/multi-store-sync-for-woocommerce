@@ -40,27 +40,9 @@ class WC_Multi_Store_Product_Transformer {
      * @return array Modified product data
      */
     public function apply_store_rules(array $product_data, WC_Product $product, array $store_config): array {
-        // Apply per-store pricing rules if configured
-        if (isset($store_config['pricing_rules'])) {
-            $product_data = WC_Multi_Store_Pricing_Rules::apply_pricing_rules(
-                $product_data,
-                $store_config['pricing_rules'],
-                $product
-            );
-        }
-
-        // Apply stock allocation rules if configured
-        if (isset($store_config['stock_allocation_rules']) && isset($product_data['stock_quantity'])) {
-            $all_allocation_rules = $this->get_all_allocation_rules();
-
-            $product_data = WC_Multi_Store_Stock_Allocator::apply_stock_allocation(
-                $product_data,
-                $store_config['stock_allocation_rules'],
-                $product->get_stock_quantity(),
-                $all_allocation_rules
-            );
-
-            $this->maybe_warn_over_allocation($product, $all_allocation_rules);
+        $product_data = $this->apply_price_and_stock_rules($product_data, $product, $store_config);
+        if (isset($store_config['stock_allocation_rules'], $product_data['stock_quantity'])) {
+            $this->maybe_warn_over_allocation($product, $this->get_all_allocation_rules());
         }
 
         // Notify if stock destined for this store is low. Rate-limited and
@@ -89,6 +71,34 @@ class WC_Multi_Store_Product_Transformer {
         $shipping_class_slug = WC_Multi_Store_Shipping_Class_Sync::get_product_shipping_class_slug($product);
         if ($shipping_class_slug) {
             $product_data['shipping_class'] = $shipping_class_slug;
+        }
+
+        return $product_data;
+    }
+
+    /**
+     * Compute the prices and stock the store will receive.
+     */
+    public function apply_price_and_stock_rules(array $product_data, WC_Product $product, array $store_config): array {
+        // Apply per-store pricing rules if configured
+        if (isset($store_config['pricing_rules'])) {
+            $product_data = WC_Multi_Store_Pricing_Rules::apply_pricing_rules(
+                $product_data,
+                $store_config['pricing_rules'],
+                $product
+            );
+        }
+
+        // Apply stock allocation rules if configured
+        if (isset($store_config['stock_allocation_rules']) && isset($product_data['stock_quantity'])) {
+            $all_allocation_rules = $this->get_all_allocation_rules();
+
+            $product_data = WC_Multi_Store_Stock_Allocator::apply_stock_allocation(
+                $product_data,
+                $store_config['stock_allocation_rules'],
+                $product->get_stock_quantity(),
+                $all_allocation_rules
+            );
         }
 
         return $product_data;

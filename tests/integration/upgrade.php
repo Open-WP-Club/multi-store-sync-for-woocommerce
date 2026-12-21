@@ -133,3 +133,57 @@ try {
     }
 }
 WP_CLI::success('upgrade: legacy archives preserve bytes, deny HTTP access, and legacy downloads retain protected URLs');
+
+global $wpdb;
+$conflict_table = $wpdb->prefix . WC_Multi_Store_Conflict_Detector::LOG_TABLE;
+mss_upgrade_check(get_option('wc_mss_db_version') === '1.10', 'Fresh activation did not verify the schema');
+mss_upgrade_check($wpdb->query("ALTER TABLE {$conflict_table} DROP COLUMN legacy_entry_key") !== false, 'Could not recreate legacy conflict schema');
+update_option('wc_mss_db_version', '1.9');
+delete_option('wc_mss_conflict_db_migrated');
+$legacy_conflicts = [
+    [
+        'local_product_id' => 999001,
+        'remote_product_id' => 999002,
+        'store_url' => 'https://upgrade-fixture.invalid',
+        'changed_fields' => ['stock_quantity'],
+        'detected_at' => '2001-01-02 01:00:00',
+    ],
+    [
+        'local_product_id' => 999001,
+        'remote_product_id' => 999002,
+        'store_url' => 'https://upgrade-fixture.invalid',
+        'changed_fields' => ['stock_quantity'],
+        'detected_at' => '2001-01-01 01:00:00',
+    ],
+];
+$legacy_conflict_key = WC_Multi_Store_Conflict_Detector::LEGACY_CONFLICT_LOG_KEY;
+update_option($legacy_conflict_key, $legacy_conflicts, false);
+
+$insert_count = 0;
+$fail_second_insert = static function (string $sql) use ($conflict_table, &$insert_count): string {
+    if (str_starts_with($sql, "INSERT INTO {$conflict_table}") && ++$insert_count === 2) {
+        return 'SELECT * FROM wc_mss_missing_conflict_migration_fixture';
+    }
+    return $sql;
+};
+$count_copied_logs = static fn (): int => (int) $wpdb->get_var("SELECT COUNT(*) FROM {$conflict_table} WHERE local_product_id = 999001");
+$previous_suppression = $wpdb->suppress_errors();
+add_filter('query', $fail_second_insert);
+add_filter('wp_doing_cron', '__return_true');
+try {
+    WC_Multi_Store_Sync::instance()->maybe_upgrade_database();
+    mss_upgrade_check($insert_count === 2 && $count_copied_logs() === 1, 'Expected one copied conflict before the injected error');
+    mss_upgrade_check(get_option('wc_mss_db_version') === '1.9' && !get_option('wc_mss_conflict_db_migrated'), 'Failed conflict migration advanced the database version');
+    mss_upgrade_check(get_option($legacy_conflict_key) === $legacy_conflicts, 'Failed conflict migration discarded legacy data');
+
+    remove_filter('query', $fail_second_insert);
+    WC_Multi_Store_Sync::instance()->maybe_upgrade_database();
+    mss_upgrade_check(get_option('wc_mss_db_version') === '1.10' && get_option('wc_mss_conflict_db_migrated'), 'Successful retry did not record the repaired schema and migration');
+    mss_upgrade_check(get_option($legacy_conflict_key) === false && $count_copied_logs() === 2, 'Retry lost or duplicated legacy conflicts');
+} finally {
+    remove_filter('query', $fail_second_insert);
+    remove_filter('wp_doing_cron', '__return_true');
+    $wpdb->suppress_errors($previous_suppression);
+    $wpdb->delete($conflict_table, ['local_product_id' => 999001]);
+}
+WP_CLI::success('upgrade: repairing a legacy schema verifies columns and copying legacy conflicts can recover from a database error');

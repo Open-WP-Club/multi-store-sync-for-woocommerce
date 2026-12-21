@@ -69,12 +69,14 @@ class WC_Multi_Store_Remote_Product_Manager {
      * @param WC_Multi_Store_API_Client $api API client
      * @param WC_Product $product Product object
      * @param string $match_by Match by 'sku' or 'slug'
-     * @param string $store_url Store URL for caching
+     * @param string $store_url Store URL for stored identity and caching
+     * @param bool $fresh Bypass cached search results
+     * @param bool $persist Update lookup caches and clear stale stored IDs
      * @return array|WP_Error|null Remote product, lookup error, or null if not found
      */
-    public function find_remote_product(WC_Multi_Store_API_Client $api, WC_Product $product, string $match_by, string $store_url = ''): array|\WP_Error|null {
+    public function find_remote_product(WC_Multi_Store_API_Client $api, WC_Product $product, string $match_by, string $store_url = '', bool $fresh = false, bool $persist = true): array|\WP_Error|null {
         $search_value = ($match_by === 'sku') ? $product->get_sku() : $product->get_slug();
-        $bypass_cache = false;
+        $bypass_cache = $fresh;
         // Prefer the stable local↔remote ID link over search-by-value: SKU/slug
         // can legitimately change after the first sync, and re-searching by the
         // NEW value would miss the existing remote record — risking a duplicate
@@ -84,7 +86,7 @@ class WC_Multi_Store_Remote_Product_Manager {
             if ($stored_id !== null) {
                 $by_id = $api->get_product($stored_id);
                 if (!is_wp_error($by_id) && filter_var($by_id['id'] ?? null, FILTER_VALIDATE_INT) === $stored_id) {
-                    if (!empty($search_value)) {
+                    if ($persist && !empty($search_value)) {
                         WC_Multi_Store_Cache_Manager::set_remote_product($store_url, $search_value, $match_by, $by_id);
                     }
                     return $by_id;
@@ -101,10 +103,12 @@ class WC_Multi_Store_Remote_Product_Manager {
                 }
                 // Stored ID no longer resolves (deleted independently on the
                 // remote store) — clear it and fall through to search-by-value.
-                self::clear_stored_remote_id($product->get_id(), $store_url);
+                if ($persist) {
+                    self::clear_stored_remote_id($product->get_id(), $store_url);
+                }
                 $bypass_cache = true;
                 // A stale positive/negative cache must not undo the live 404.
-                if ($search_value !== '') {
+                if ($persist && $search_value !== '') {
                     WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $search_value, $match_by);
                 }
             }
@@ -140,7 +144,7 @@ class WC_Multi_Store_Remote_Product_Manager {
         $remote_product = !empty($result) ? $result[0] : null;
 
         // Cache the result
-        if (!empty($store_url)) {
+        if ($persist && !empty($store_url)) {
             if ($remote_product === null) {
                 // Use negative cache for products not found on remote store
                 WC_Multi_Store_Cache_Manager::set_product_not_found($store_url, $search_value, $match_by);

@@ -293,7 +293,24 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $product->shouldReceive('get_sale_price')->andReturn('');
         $product->shouldReceive('get_description')->andReturn('Description');
         $product->shouldReceive('get_short_description')->andReturn('Short');
-        $product->shouldReceive('get_manage_stock')->andReturn(true);
+        $product->shouldReceive('managing_stock')->andReturn(true);
+        $product->shouldReceive('get_slug')->andReturn('test-product');
+        $product->shouldReceive('is_featured')->andReturn(false);
+        $product->shouldReceive('get_catalog_visibility')->andReturn('visible');
+        $product->shouldReceive('is_on_sale')->andReturn(false);
+        $product->shouldReceive('get_backorders')->andReturn('no');
+        $product->shouldReceive('has_weight')->andReturn(true);
+        $product->shouldReceive('has_dimensions')->andReturn(true);
+        $product->shouldReceive('get_tax_status')->andReturn('taxable');
+        $product->shouldReceive('get_tax_class')->andReturn('');
+        $product->shouldReceive('get_category_ids')->andReturn([]);
+        $product->shouldReceive('get_tag_ids')->andReturn([]);
+        $product->shouldReceive('get_image_id')->andReturn(0);
+        $product->shouldReceive('get_gallery_image_ids')->andReturn([]);
+        $product->shouldReceive('get_attributes')->andReturn([]);
+        $product->shouldReceive('is_type')->with('variable')->andReturn(false);
+        $product->shouldReceive('is_downloadable')->andReturn(false);
+        $product->shouldReceive('is_virtual')->andReturn(false);
         // Null stock to avoid triggering StockAllocator class calls
         $product->shouldReceive('get_stock_quantity')->andReturn(null);
         $product->shouldReceive('get_stock_status')->andReturn('instock');
@@ -318,6 +335,8 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $method = $ref->getMethod('build_sync_data');
 
         $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('managing_stock')->andReturn(true);
+        $product->shouldReceive('is_on_sale')->andReturn(false);
         $product->shouldReceive('get_stock_quantity')->andReturn(null);
         $product->shouldReceive('get_stock_status')->andReturn('instock');
 
@@ -338,6 +357,8 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         // Empty prices to avoid triggering PricingRules
         $product->shouldReceive('get_regular_price')->andReturn('');
         $product->shouldReceive('get_sale_price')->andReturn('');
+        $product->shouldReceive('managing_stock')->andReturn(true);
+        $product->shouldReceive('is_on_sale')->andReturn(false);
         $product->shouldReceive('get_stock_quantity')->andReturn(null);
         $product->shouldReceive('get_stock_status')->andReturn('instock');
 
@@ -545,53 +566,95 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $this->assertEquals('Short text', $result);
     }
 
-    // ─── apply_pricing_rules (private) ─────────────
-
-    public function test_apply_pricing_rules_returns_original_when_empty(): void
+    public function test_preview_uses_store_rules_and_prefers_stored_remote_id(): void
     {
-        $ref = new ReflectionClass($this->previewer);
-        $method = $ref->getMethod('apply_pricing_rules');
+        $store_url = 'https://store.com';
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(1);
+        $product->shouldReceive('get_name')->andReturn('Product');
+        $product->shouldReceive('get_sku')->andReturn('NEW-SKU');
+        $product->shouldReceive('get_regular_price')->andReturn('100.00');
+        $product->shouldReceive('is_on_sale')->andReturn(false);
+        $product->shouldReceive('managing_stock')->andReturn(true);
+        $product->shouldReceive('get_stock_quantity')->andReturn(10);
+        $product->shouldReceive('get_stock_status')->andReturn('instock');
 
-        $this->assertEquals('', $method->invoke($this->previewer, '', []));
-        $this->assertEquals(0, $method->invoke($this->previewer, 0, []));
+        Functions\when('wc_get_product')->justReturn($product);
+        Functions\when('get_post_meta')->justReturn('88');
+        Functions\expect('set_transient')->never();
+
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_product')->once()->with(88)->andReturn(['id' => 88, 'sku' => 'OLD-SKU']);
+        $api->shouldNotReceive('get_products');
+
+        $previewer = new WC_Multi_Store_Sync_Previewer($api);
+        $result = $previewer->preview_product_sync(1, [
+            $store_url => [
+                'pricing_rules' => ['enabled' => true, 'type' => 'percentage', 'percentage' => 10],
+                'stock_allocation_rules' => ['enabled' => true, 'type' => 'fixed', 'fixed_quantity' => 0],
+            ],
+        ], 'price_quantity');
+        $preview = $result['previews'][$store_url];
+
+        $this->assertSame('update', $preview['action']);
+        $this->assertSame(88, $preview['remote_product_id']);
+        $this->assertSame('110.00', $preview['after']['regular_price']);
+        $this->assertSame(0, $preview['after']['stock_quantity']);
+        $this->assertSame('outofstock', $preview['after']['stock_status']);
     }
 
-    public function test_apply_pricing_rules_applies_percentage_rule_via_real_pricing_rules_class(): void
+    public function test_preview_falls_back_after_stored_id_404_without_changing_lookup_state(): void
     {
-        $ref = new ReflectionClass($this->previewer);
-        $method = $ref->getMethod('apply_pricing_rules');
+        $store_url = 'https://store.com';
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(1);
+        $product->shouldReceive('get_name')->andReturn('Product');
+        $product->shouldReceive('get_sku')->andReturn('SKU');
+        $product->shouldReceive('managing_stock')->andReturn(false);
+        $product->shouldReceive('get_stock_status')->andReturn('instock');
 
-        $store_config = [
-            'pricing_rules' => ['enabled' => true, 'type' => 'percentage', 'percentage' => 10],
-        ];
+        Functions\when('wc_get_product')->justReturn($product);
+        Functions\when('get_post_meta')->justReturn('88');
+        Functions\expect('delete_post_meta')->never();
+        Functions\expect('delete_transient')->never();
+        Functions\expect('set_transient')->never();
 
-        $result = $method->invoke($this->previewer, 100.0, $store_config);
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_product')->once()->with(88)
+            ->andReturn(new WP_Error('missing_product', 'Product missing', ['status' => 404]));
+        $api->shouldReceive('get_products')->once()->with('SKU', 'sku')->andReturn([
+            ['id' => 89, 'sku' => 'SKU', 'manage_stock' => false, 'stock_status' => 'instock'],
+        ]);
 
-        $this->assertEquals('110.00', $result);
+        $previewer = new WC_Multi_Store_Sync_Previewer($api);
+        $result = $previewer->preview_product_sync(1, [$store_url => []], 'quantity');
+        $preview = $result['previews'][$store_url];
+
+        $this->assertTrue($preview['success']);
+        $this->assertSame('update', $preview['action']);
+        $this->assertSame(89, $preview['remote_product_id']);
     }
 
-    // ─── apply_stock_allocation (private) ──────────
-
-    public function test_apply_stock_allocation_returns_original_when_empty(): void
+    public function test_preview_reports_lookup_failure_instead_of_showing_create(): void
     {
-        $ref = new ReflectionClass($this->previewer);
-        $method = $ref->getMethod('apply_stock_allocation');
+        $store_url = 'https://store.com';
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(1);
+        $product->shouldReceive('get_name')->andReturn('Product');
+        $product->shouldReceive('get_sku')->andReturn('SKU');
 
-        $this->assertNull($method->invoke($this->previewer, null, []));
-        $this->assertEquals(0, $method->invoke($this->previewer, 0, []));
-    }
+        Functions\when('wc_get_product')->justReturn($product);
+        Functions\when('get_post_meta')->justReturn('88');
+        Functions\expect('delete_post_meta')->never();
 
-    public function test_apply_stock_allocation_applies_percentage_rule_via_real_stock_allocator_class(): void
-    {
-        $ref = new ReflectionClass($this->previewer);
-        $method = $ref->getMethod('apply_stock_allocation');
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_product')->once()->with(88)->andReturn(new WP_Error('timeout', 'Unavailable'));
+        $api->shouldNotReceive('get_products');
 
-        $store_config = [
-            'stock_allocation_rules' => ['enabled' => true, 'type' => 'percentage', 'percentage' => 40],
-        ];
+        $previewer = new WC_Multi_Store_Sync_Previewer($api);
+        $result = $previewer->preview_product_sync(1, [$store_url => []]);
 
-        $result = $method->invoke($this->previewer, 100, $store_config);
-
-        $this->assertSame(40, $result);
+        $this->assertFalse($result['previews'][$store_url]['success']);
+        $this->assertSame('Unavailable', $result['previews'][$store_url]['message']);
     }
 }

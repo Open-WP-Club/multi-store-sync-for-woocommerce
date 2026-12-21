@@ -12,7 +12,7 @@ barrier="/tmp/wc-mss-concurrency-$mode"
 owner_pid=
 owner_log=$(mktemp)
 wp_stage() {
-    "${compose[@]}" exec -T -e "WC_MSS_CACHE_MODE=$mode" source php /tmp/wp-cli.phar --allow-root eval-file "$scenario" "$1"
+    "${compose[@]}" exec -T -e "WC_MSS_CACHE_MODE=$mode" source php -d memory_limit=512M /tmp/wp-cli.phar --allow-root eval-file "$scenario" "$1"
 }
 cleanup() {
     result=$?

@@ -101,9 +101,15 @@ class WC_Multi_Store_Weekly_Verification_Comparator {
             'discrepancies' => [],
         ];
 
-        $main_stock = $product->get_stock_quantity();
-        $main_regular_price = $product->get_regular_price();
-        $main_sale_price = $product->get_sale_price();
+        $extractor = new WC_Multi_Store_Product_Extractor();
+        $transformer = new WC_Multi_Store_Product_Transformer();
+        $product_data = [];
+        if ($settings['check_stock']) {
+            $product_data = $extractor->get_stock_data($product);
+        }
+        if ($settings['check_prices']) {
+            $product_data += $extractor->get_price_data($product);
+        }
 
         // Get local category identifiers for category verification
         // Uses the same matching method as the main sync (from main sync settings)
@@ -158,8 +164,13 @@ class WC_Multi_Store_Weekly_Verification_Comparator {
                     continue;
                 }
 
-                // Check stock if enabled
-                if ($settings['check_stock']) {
+                $expected = $product_data === []
+                    ? []
+                    : $transformer->apply_price_and_stock_rules($product_data, $product, $store);
+
+                // Stock quantities are sent only for products that manage stock.
+                if (isset($expected['stock_quantity'])) {
+                    $main_stock = $expected['stock_quantity'];
                     $remote_stock = isset($remote_product->stock_quantity) ? intval($remote_product->stock_quantity) : null;
 
                     if ($remote_stock !== $main_stock) {
@@ -177,6 +188,8 @@ class WC_Multi_Store_Weekly_Verification_Comparator {
 
                 // Check prices if enabled
                 if ($settings['check_prices']) {
+                    $main_regular_price = $expected['regular_price'] ?? '';
+                    $main_sale_price = $expected['sale_price'] ?? '';
                     $remote_regular_price = $remote_product->regular_price ?? null;
                     $remote_sale_price = $remote_product->sale_price ?? null;
 

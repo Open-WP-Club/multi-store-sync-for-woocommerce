@@ -81,51 +81,24 @@ class WC_Multi_Store_Stock_Verifier {
         // Find remote product
         try {
             $match_by = get_option('wc_multi_store_sync_settings')['match_products_by'] ?? 'sku';
-            $search_value = ($match_by === 'sku') ? $sku : $product->get_slug();
-
-            // Prefer the stable local↔remote ID link over search-by-value —
-            // SKU/slug can legitimately drift after the last sync (rename,
-            // permalink edit), which would otherwise misreport this product
-            // as missing here.
-            $stored_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id($product_id, $matched_url);
-            if ($stored_id !== null) {
-                $by_id = $api->get_product($stored_id);
-                if (!is_wp_error($by_id) && filter_var($by_id['id'] ?? null, FILTER_VALIDATE_INT) === $stored_id) {
-                    $remote_products = [$by_id];
-                } else {
-                    if (is_wp_error($by_id)) {
-                        $error_data = $by_id->get_error_data();
-                        if (!is_array($error_data) || (int) ($error_data['status'] ?? 0) !== 404) {
-                            return ['success' => false, 'error' => 'API Error: ' . $by_id->get_error_message()];
-                        }
-                    } else {
-                        return ['success' => false, 'error' => 'API Error: Stored remote product lookup returned an invalid product ID'];
-                    }
-                    // Stored ID no longer resolves (deleted independently on
-                    // the remote store) — clear it and fall through to
-                    // search-by-value below.
-                    WC_Multi_Store_Remote_Product_Manager::clear_stored_remote_id($product_id, $matched_url);
-                    $remote_products = $api->get_products($search_value, $match_by);
-                }
-            } else {
-                $remote_products = $api->get_products($search_value, $match_by);
-            }
-
-            if (is_wp_error($remote_products)) {
+            $remote_product = (new WC_Multi_Store_Remote_Product_Manager())->find_remote_product(
+                $api, $product, $match_by, $matched_url, fresh: true
+            );
+            if (is_wp_error($remote_product)) {
                 return [
                     'success' => false,
-                    'error' => 'API Error: ' . $remote_products->get_error_message(),
+                    'error' => 'API Error: ' . $remote_product->get_error_message(),
                 ];
             }
 
-            if (empty($remote_products) || !isset($remote_products[0])) {
+            if ($remote_product === null) {
                 return [
                     'success' => false,
                     'error' => 'Product not found on remote store',
                 ];
             }
 
-            $remote_product = is_array($remote_products[0]) ? (object) $remote_products[0] : $remote_products[0];
+            $remote_product = (object) $remote_product;
             $actual_stock = isset($remote_product->stock_quantity) ? intval($remote_product->stock_quantity) : null;
 
             // Check for discrepancy
@@ -506,15 +479,15 @@ class WC_Multi_Store_Stock_Verifier {
     /**
      * Create database table for stock discrepancies
      *
-     * @return void
+     * @return bool
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'wc_multi_store_stock_discrepancies';
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE IF NOT EXISTS $table_name (
+        $sql = "CREATE TABLE $table_name (
             id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
             product_id bigint(20) UNSIGNED NOT NULL,
             sku varchar(100) NOT NULL,
@@ -532,10 +505,13 @@ class WC_Multi_Store_Stock_Verifier {
             KEY detected_at (detected_at)
         ) $charset_collate;";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
 
         WC_Multi_Store_Logger::write('Stock discrepancies table created/updated');
+
+        return true;
     }
 
     /**

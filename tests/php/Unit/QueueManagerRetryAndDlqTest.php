@@ -411,6 +411,30 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         $this->assertSame([101, 'https://store1.com', 'timeout'], $failed[0][1]);
     }
 
+    public function test_local_enqueue_failure_retries_without_tripping_store_circuit(): void
+    {
+        $this->seed(1);
+        $this->engineAlwaysReturns([
+            'success' => false,
+            'error_code' => 'full_sync_enqueue_failed',
+            'message' => 'Could not queue a full sync to create the missing product.',
+        ]);
+
+        $circuitWrites = 0;
+        Functions\when('set_transient')->alias(function ($key) use (&$circuitWrites) {
+            if (str_starts_with((string) $key, 'wc_mss_cb_')) {
+                $circuitWrites++;
+            }
+            return true;
+        });
+
+        WC_MSS()->queue_manager->process_queue(10);
+
+        $this->assertSame('pending', $this->rows[1]['status']);
+        $this->assertSame(1, $this->rows[1]['attempts']);
+        $this->assertSame(0, $circuitWrites);
+    }
+
     public function test_success_resets_circuit_and_completes_item(): void
     {
         $this->seed(1);

@@ -115,47 +115,18 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
             return $cached === null ? null : (object) $cached;
         }
 
-        // Use pooled API client instead of creating new one for each product
-        $api_client = self::get_api_client($store_url, $store);
-
-        // Prefer the stable local↔remote ID link over search-by-value — SKU/slug
-        // can legitimately drift after the last sync (rename, permalink edit),
-        // which would otherwise misreport this product as missing here.
-        $stored_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id($product->get_id(), $store_url);
-        if ($stored_id !== null) {
-            $by_id = $api_client->get_product($stored_id);
-            if (!is_wp_error($by_id) && !empty($by_id)) {
-                $remote_data = is_object($by_id) ? json_decode(json_encode($by_id), true) : $by_id;
-                if (!empty($search_value)) {
-                    WC_Multi_Store_Cache_Manager::update_remote_product_after_sync($store_url, $search_value, $match_by, $remote_data);
-                }
-                return (object) $remote_data;
-            }
-            // Stored ID no longer resolves (deleted independently on the
-            // remote store) — clear it and fall through to search-by-value.
-            WC_Multi_Store_Remote_Product_Manager::clear_stored_remote_id($product->get_id(), $store_url);
-        }
-
-        $remote_products = $api_client->get_products($search_value, $match_by);
-
-        if (is_wp_error($remote_products)) {
+        $remote_product = (new WC_Multi_Store_Remote_Product_Manager())->find_remote_product(
+            self::get_api_client($store_url, $store), $product, $match_by, $store_url, fresh: true
+        );
+        if (is_wp_error($remote_product)) {
             throw new Exception(sprintf(
                 'API error fetching products from %s: %s',
                 esc_url_raw($store_url),
-                esc_html($remote_products->get_error_message())
+                esc_html($remote_product->get_error_message())
             ));
         }
 
-        $remote_product = !empty($remote_products) && isset($remote_products[0]) ? (object) $remote_products[0] : null;
-
-        // Cache immediately after fetching - BEFORE verification comparison
-        // This ensures cache always has the latest data from remote store
-        if ($remote_product && !empty($search_value)) {
-            $remote_data = is_object($remote_product) ? json_decode(json_encode($remote_product), true) : $remote_product;
-            WC_Multi_Store_Cache_Manager::update_remote_product_after_sync($store_url, $search_value, $match_by, $remote_data);
-        }
-
-        return $remote_product;
+        return $remote_product === null ? null : (object) $remote_product;
     }
 
     /**
@@ -292,36 +263,25 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
             }
 
             $store_index = $remote_index[$store_url];
-            // Reverse lookup (remote ID -> exists) built from the SAME index
-            // build_remote_index() already streamed — no extra API/memory
-            // cost — so a product whose local SKU/slug drifted since its
-            // last sync can still be resolved: it's simply present in
-            // $store_index under its OLD search value.
-            $id_exists = array_flip($store_index);
-
             $remote_ids_to_fetch = [];
             $remote_id_for_search_value = [];
+            $has_stored_id = [];
 
             foreach ($search_values as $product_id => $search_value) {
                 if ($search_value === '' || array_key_exists($search_value, self::$batch_cache[$store_url] ?? [])) {
                     continue;
                 }
 
-                if (isset($store_index[$search_value])) {
-                    $remote_id = $store_index[$search_value];
-                } else {
-                    $stored_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $product_id, $store_url);
-                    if ($stored_id !== null && isset($id_exists[$stored_id])) {
-                        $remote_id = $stored_id;
-                    } else {
-                        // Confirmed absent from this store's catalog — no API call needed.
-                        self::$batch_cache[$store_url][$search_value] = null;
-                        continue;
-                    }
+                $stored_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $product_id, $store_url);
+                $remote_id = $stored_id ?? $store_index[$search_value] ?? null;
+                if ($remote_id === null) {
+                    self::$batch_cache[$store_url][$search_value] = null;
+                    continue;
                 }
 
                 $remote_ids_to_fetch[] = $remote_id;
                 $remote_id_for_search_value[$search_value] = $remote_id;
+                $has_stored_id[$search_value] = $stored_id !== null;
             }
 
             if (empty($remote_ids_to_fetch)) {
@@ -360,6 +320,11 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
                 }
 
                 $product_data = $by_id[$remote_id] ?? null;
+                // Confirm a missing stored ID with the live lookup before
+                // treating it as deleted or trying the current SKU/slug.
+                if ($product_data === null && $has_stored_id[$search_value]) {
+                    continue;
+                }
 
                 // Cached under the product's CURRENT search value (not the
                 // drifted remote one, if this was a stored-ID resolution) —

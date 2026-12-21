@@ -493,6 +493,7 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
     public function test_verify_logs_negative_difference_for_understocked_remote(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(10);
         $product->shouldReceive('get_sku')->andReturn('SKU-1');
         $product->shouldReceive('get_slug')->andReturn('slug');
         Functions\when('wc_get_product')->justReturn($product);
@@ -527,6 +528,7 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
     public function test_verify_does_not_log_when_stock_matches(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(10);
         $product->shouldReceive('get_sku')->andReturn('SKU-1');
         $product->shouldReceive('get_slug')->andReturn('slug');
         Functions\when('wc_get_product')->justReturn($product);

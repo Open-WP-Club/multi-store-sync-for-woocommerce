@@ -805,7 +805,8 @@ class WC_Multi_Store_Queue_Manager {
 
             // Get SKU and extra data from queue table (primary source)
             $stored_sku = $queue_item['product_sku'] ?? null;
-            $stored_extra = !empty($queue_item['extra_data']) ? json_decode($queue_item['extra_data'], true) : [];
+            $decoded_extra = !empty($queue_item['extra_data']) ? json_decode($queue_item['extra_data'], true) : null;
+            $stored_extra = is_array($decoded_extra) ? $decoded_extra : [];
 
             $notify = $item_callback ? static function (string $status, string $message = '') use ($item_callback, $item_id, $product_id, $stored_sku, $store_url, $sync_type, $item_index, $total_items): void {
                 ($item_callback)([
@@ -858,222 +859,27 @@ class WC_Multi_Store_Queue_Manager {
                     continue;
                 }
 
-                $store_config = $stores[$store_url];
-                $result = null;
-                $transient_key = null; // Track transient for cleanup on success only
-
-                // Handle special sync types
-                if ($sync_type === 'stock_correction') {
-                    $result = WC_Multi_Store_Stock_Verifier::process_correction(
-                        (int) ($stored_extra['discrepancy_id'] ?? 0), (int) $product_id, $store_url, $store_config, $sync_engine
-                    );
-                } elseif ($sync_type === 'conflict_resolution') {
-                    $result = WC_Multi_Store_Conflict_Detector::process_resolution(
-                        (int) ($stored_extra['conflict_id'] ?? 0),
-                        (string) ($stored_extra['resolution'] ?? ''),
-                        (int) $product_id,
-                        $store_url,
-                        $store_config,
-                        $sync_engine
-                    );
-                } elseif ($sync_type === 'delete_product') {
-                    $product_sku = $stored_sku;
-                    $transient_key = 'wc_mss_delete_' . $product_id . '_' . md5($store_url);
-
-                    if (empty($product_sku)) {
-                        WC_Multi_Store_Queue_Table::mark_failed($item_id, 'Product SKU not found for deletion');
-                        WC_Multi_Store_Logger::write(sprintf('Product deletion: SKU not found for ID %d, queue item %d failed', $product_id, $item_id));
-                        $error_count++;
-                        $processed++;
-                        if ($notify) $notify('error', 'Product SKU not found for deletion');
-                        continue;
-                    }
-
-                    // Delete product from remote store
-                    $result = $sync_engine->delete_product_from_store(
-                        $product_id,
-                        $product_sku,
-                        $store_url,
-                        $store_config,
-                        $queue_item['source']
-                    );
-
-                    // Update deletion audit log status
-                    if (class_exists('WC_Multi_Store_Deletion_Audit')) {
-                        $audit_status = ($result && !empty($result['success'])) ? 'completed' : 'failed';
-                        $audit_error = ($audit_status === 'failed') ? ($result['message'] ?? 'Unknown error') : null;
-
-                        // Find the most recent pending audit for this product
-                        $audit_logs = WC_Multi_Store_Deletion_Audit::get_logs([
-                            'product_id' => $product_id,
-                            'status' => 'pending',
-                            'per_page' => 1,
-                        ]);
-                        if (!empty($audit_logs) && !empty($audit_logs[0]['id'])) {
-                            WC_Multi_Store_Deletion_Audit::update_status((int) $audit_logs[0]['id'], $audit_status, $audit_error);
-                        }
-                    }
-
-                } elseif ($sync_type === 'status_change') {
-                    $product_sku = $stored_sku;
-                    $new_status = $stored_extra['new_status'] ?? null;
-                    $transient_key = 'wc_mss_status_' . $product_id . '_' . md5($store_url);
-
-                    // If SKU is missing from stored data, try to look it up from the live product
-                    if (empty($product_sku)) {
-                        $product = wc_get_product($product_id);
-                        if ($product) {
-                            $product_sku = $product->get_sku();
-                        }
-                    }
-
-                    if (empty($new_status)) {
-                        WC_Multi_Store_Queue_Table::mark_failed($item_id, 'Status change data not found: missing new_status');
-                        WC_Multi_Store_Logger::write(sprintf('Product status change data not found for ID %d, queue item %d failed', $product_id, $item_id));
-                        $error_count++;
-                        $processed++;
-                        if ($notify) $notify('error', 'Status change data not found');
-                        continue;
-                    }
-
-                    // Update product status on remote store
-                    $result = $sync_engine->update_product_status_on_store(
-                        $product_id,
-                        $product_sku,
-                        $new_status,
-                        $store_url,
-                        $store_config,
-                        $queue_item['source']
-                    );
-
-                } elseif ($sync_type === 'restore_product') {
-                    $product_sku = $stored_sku;
-                    $transient_key = 'wc_mss_restore_' . $product_id . '_' . md5($store_url);
-
-                    if (empty($product_sku)) {
-                        WC_Multi_Store_Queue_Table::mark_failed($item_id, 'Product SKU not found for restoration');
-                        WC_Multi_Store_Logger::write(sprintf('Product restoration data not found for ID %d, queue item %d failed', $product_id, $item_id));
-                        $error_count++;
-                        $processed++;
-                        if ($notify) $notify('error', 'Product SKU not found for restoration');
-                        continue;
-                    }
-
-                    // Restore product on remote store
-                    $result = $sync_engine->restore_product_on_store(
-                        $product_id,
-                        $product_sku,
-                        $store_url,
-                        $store_config,
-                        $queue_item['source']
-                    );
-
-                } elseif ($sync_type === 'delete_variation') {
-                    $product_sku = $stored_sku;
-                    $parent_id = $stored_extra['parent_id'] ?? null;
-                    $transient_key = 'wc_mss_delete_var_' . $product_id . '_' . md5($store_url);
-
-                    if (empty($product_sku) || empty($parent_id)) {
-                        WC_Multi_Store_Queue_Table::mark_failed($item_id, 'Variation data not found for deletion');
-                        WC_Multi_Store_Logger::write(sprintf('Variation deletion data not found for ID %d, queue item %d failed', $product_id, $item_id));
-                        $error_count++;
-                        $processed++;
-                        if ($notify) $notify('error', 'Variation data not found for deletion');
-                        continue;
-                    }
-
-                    // Delete variation from remote store
-                    $result = $sync_engine->delete_variation_from_store(
-                        $product_id,
-                        $product_sku,
-                        $parent_id,
-                        $store_url,
-                        $store_config,
-                        $queue_item['source']
-                    );
-
-                } elseif ($sync_type === 'delete_orphan') {
-                    $product_sku = $stored_sku;
-                    $remote_product_id = $stored_extra['remote_product_id'] ?? null;
-                    $transient_key = 'wc_mss_orphan_delete_' . $product_id . '_' . md5($store_url);
-
-                    // Need either remote_product_id OR sku for deletion
-                    if (empty($remote_product_id) && empty($product_sku)) {
-                        WC_Multi_Store_Queue_Table::mark_failed($item_id, 'Orphan data not found (need remote_product_id or sku)');
-                        WC_Multi_Store_Logger::write(sprintf('Orphan deletion data not found for ID %d, queue item %d failed', $product_id, $item_id));
-                        $error_count++;
-                        $processed++;
-                        if ($notify) $notify('error', 'Orphan data not found');
-                        continue;
-                    }
-
-                    // Delete orphan product (sync engine will look up by SKU if remote_product_id is empty)
-                    $result = $sync_engine->delete_orphan_product_from_store(
-                        $product_id,
-                        $product_sku ?: '',
-                        $remote_product_id,
-                        $store_url,
-                        $store_config,
-                        $queue_item['source']
-                    );
-
-                } else {
-                    // Regular sync (create/update)
-                    $product = wc_get_product($product_id);
-
-                    if (!$product) {
-                        // Product no longer exists, mark as failed
-                        WC_Multi_Store_Queue_Table::mark_failed($item_id, 'Product not found');
-                        WC_Multi_Store_Logger::write(sprintf('Product ID %d not found, queue item %d failed', $product_id, $item_id));
-                        $error_count++;
-                        $processed++;
-                        if ($notify) $notify('error', 'Product not found');
-                        continue;
-                    }
-
-                    // Skip non-published products - only published products should be synced to remote stores
-                    if ($product->get_status() !== 'publish') {
-                        WC_Multi_Store_Queue_Table::mark_completed($item_id);
-                        WC_Multi_Store_Logger::write(sprintf(
-                            'Skipping sync for product %s (ID %d) - status is "%s", only published products are synced',
-                            $product->get_sku() ?: 'no-sku',
-                            $product_id,
-                            $product->get_status()
-                        ), 'debug');
-                        $success_count++;
-                        $processed++;
-                        if ($notify) $notify('skipped', 'Not published (' . $product->get_status() . ')');
-                        continue;
-                    }
-
-                    // Re-check exclusion at processing time — catches products moved to an excluded
-                    // category after being queued, and variations whose queue-time check used empty categories
-                    $exclusion_target = $product->is_type('variation')
-                        ? (wc_get_product($product->get_parent_id()) ?: $product)
-                        : $product;
-                    if (WC_Multi_Store_Product_Exclusion_Filter::should_exclude($exclusion_target, $store_config)) {
-                        WC_Multi_Store_Queue_Table::mark_completed($item_id);
-                        WC_Multi_Store_Logger::write(sprintf(
-                            'Product %s (ID %d) skipped for store %s: excluded by category/tag filter',
-                            $product->get_sku() ?: 'no-sku',
-                            $product_id,
-                            $store_url
-                        ), 'debug');
-                        $success_count++;
-                        $processed++;
-                        if ($notify) $notify('skipped', 'Excluded by category/tag filter');
-                        continue;
-                    }
-
-                    // Sync product to this specific store
-                    $result = $sync_engine->sync_product_to_store(
-                        $product,
-                        $store_url,
-                        $store_config,
-                        $sync_type,
-                        $queue_item['source']
-                    );
+                $outcome = $this->execute_queue_operation($queue_item, $stored_sku, $stored_extra, $stores[$store_url], $sync_engine);
+                if (isset($outcome['rejection'])) {
+                    WC_Multi_Store_Queue_Table::mark_failed($item_id, $outcome['rejection']);
+                    WC_Multi_Store_Logger::write($outcome['log']);
+                    $error_count++;
+                    $processed++;
+                    if ($notify) $notify('error', $outcome['message'] ?? $outcome['rejection']);
+                    continue;
                 }
+
+                if (!empty($outcome['skipped'])) {
+                    WC_Multi_Store_Queue_Table::mark_completed($item_id);
+                    WC_Multi_Store_Logger::write($outcome['log'], 'debug');
+                    $success_count++;
+                    $processed++;
+                    if ($notify) $notify('skipped', $outcome['message']);
+                    continue;
+                }
+
+                $result = $outcome['result'];
+                $transient_key = $outcome['transient_key'];
 
                 if ($result && isset($result['success']) && $result['success']) {
                     WC_Multi_Store_Queue_Table::mark_completed($item_id);
@@ -1086,27 +892,14 @@ class WC_Multi_Store_Queue_Manager {
                         delete_transient($transient_key);
                     }
                 } else {
-                    // Redact API credentials that transport errors embed in
-                    // request URLs before persisting or forwarding the text.
-                    $error_message = WC_Multi_Store_API_Client::sanitize_error_message(
-                        (string) ($result['message'] ?? 'Unknown error')
+                    $error_message = $this->record_item_failure(
+                        $item_id,
+                        $product_id,
+                        $store_url,
+                        (string) ($result['message'] ?? 'Unknown error'),
+                        $result['error_code'] ?? null
                     );
-
-                    // Don't retry if product not found on remote store or has no SKU - retrying is pointless
-                    $no_retry = str_contains($error_message, 'Product not found on remote store')
-                        || str_contains($error_message, 'Product has no SKU')
-                        // Duplicate SKU on the remote store: identical retries cannot succeed.
-                        || str_contains($error_message, 'is already used by another product');
-
-                    WC_Multi_Store_Queue_Table::mark_failed($item_id, $error_message, $no_retry);
                     $error_count++;
-                    WC_Multi_Store_Email_Notifications::trigger_sync_failed($product_id, $store_url, $error_message);
-                    if (!$no_retry) {
-                        WC_Multi_Store_Circuit_Breaker::record_failure($store_url);
-                        if (WC_Multi_Store_Circuit_Breaker::is_open($store_url)) {
-                            WC_Multi_Store_Email_Notifications::trigger_api_error($store_url, $error_message);
-                        }
-                    }
                     if ($notify) $notify('error', $error_message);
                 }
 
@@ -1114,15 +907,9 @@ class WC_Multi_Store_Queue_Manager {
 
             } catch (\Throwable $e) {
                 $result = null;
-                $exception_message = WC_Multi_Store_API_Client::sanitize_error_message($e->getMessage());
-                WC_Multi_Store_Queue_Table::mark_failed($item_id, $exception_message);
+                $exception_message = $this->record_item_failure($item_id, $product_id, $store_url, $e->getMessage(), classify: false);
                 $error_count++;
                 $processed++;
-                WC_Multi_Store_Email_Notifications::trigger_sync_failed($product_id, $store_url, $exception_message);
-                WC_Multi_Store_Circuit_Breaker::record_failure($store_url);
-                if (WC_Multi_Store_Circuit_Breaker::is_open($store_url)) {
-                    WC_Multi_Store_Email_Notifications::trigger_api_error($store_url, $exception_message);
-                }
                 if ($notify) $notify('error', $exception_message);
 
                 WC_Multi_Store_Logger::write(sprintf(
@@ -1140,7 +927,7 @@ class WC_Multi_Store_Queue_Manager {
             }
 
             // Free memory
-            unset($product, $result);
+            unset($outcome, $result);
 
             // Throttle: brief pause every 50 items to give remote APIs breathing room
             // Note: the API client already has its own rate limiter, so this is just a safety net
@@ -1168,6 +955,256 @@ class WC_Multi_Store_Queue_Manager {
             'remaining' => $stats['pending'],
             'time_period' => $time_period,
         ];
+    }
+
+    private function execute_queue_operation(
+        array $queue_item,
+        ?string $stored_sku,
+        array $stored_extra,
+        array $store_config,
+        WC_Multi_Store_Sync_Engine $sync_engine
+    ): array {
+        $item_id = $queue_item['id'];
+        $product_id = $queue_item['product_id'];
+        $store_url = $queue_item['store_url'];
+        $sync_type = $queue_item['sync_type'];
+
+        $transient_key = null; // Track transient for cleanup on success only
+
+        // Handle special sync types
+        if ($sync_type === 'stock_correction') {
+            $result = WC_Multi_Store_Stock_Verifier::process_correction(
+                (int) ($stored_extra['discrepancy_id'] ?? 0), (int) $product_id, $store_url, $store_config, $sync_engine
+            );
+        } elseif ($sync_type === 'conflict_resolution') {
+            $result = WC_Multi_Store_Conflict_Detector::process_resolution(
+                (int) ($stored_extra['conflict_id'] ?? 0),
+                (string) ($stored_extra['resolution'] ?? ''),
+                (int) $product_id,
+                $store_url,
+                $store_config,
+                $sync_engine
+            );
+        } elseif ($sync_type === 'delete_product') {
+            $product_sku = $stored_sku;
+            $transient_key = 'wc_mss_delete_' . $product_id . '_' . md5($store_url);
+
+            if (empty($product_sku)) {
+                return [
+                    'rejection' => 'Product SKU not found for deletion',
+                    'message' => 'Product SKU not found for deletion',
+                    'log' => sprintf('Product deletion: SKU not found for ID %d, queue item %d failed', $product_id, $item_id),
+                ];
+            }
+
+            // Delete product from remote store
+            $result = $sync_engine->delete_product_from_store(
+                $product_id,
+                $product_sku,
+                $store_url,
+                $store_config,
+                $queue_item['source']
+            );
+
+            // Update deletion audit log status
+            if (class_exists('WC_Multi_Store_Deletion_Audit')) {
+                $audit_status = ($result && !empty($result['success'])) ? 'completed' : 'failed';
+                $audit_error = ($audit_status === 'failed') ? ($result['message'] ?? 'Unknown error') : null;
+
+                // Find the most recent pending audit for this product
+                $audit_logs = WC_Multi_Store_Deletion_Audit::get_logs([
+                    'product_id' => $product_id,
+                    'status' => 'pending',
+                    'per_page' => 1,
+                ]);
+                if (!empty($audit_logs) && !empty($audit_logs[0]['id'])) {
+                    WC_Multi_Store_Deletion_Audit::update_status((int) $audit_logs[0]['id'], $audit_status, $audit_error);
+                }
+            }
+
+        } elseif ($sync_type === 'status_change') {
+            $product_sku = $stored_sku;
+            $new_status = $stored_extra['new_status'] ?? null;
+            $transient_key = 'wc_mss_status_' . $product_id . '_' . md5($store_url);
+
+            // If SKU is missing from stored data, try to look it up from the live product
+            if (empty($product_sku)) {
+                $product = wc_get_product($product_id);
+                if ($product) {
+                    $product_sku = $product->get_sku();
+                }
+            }
+
+            if (empty($new_status)) {
+                return [
+                    'rejection' => 'Status change data not found: missing new_status',
+                    'message' => 'Status change data not found',
+                    'log' => sprintf('Product status change data not found for ID %d, queue item %d failed', $product_id, $item_id),
+                ];
+            }
+
+            // Update product status on remote store
+            $result = $sync_engine->update_product_status_on_store(
+                $product_id,
+                $product_sku,
+                $new_status,
+                $store_url,
+                $store_config,
+                $queue_item['source']
+            );
+
+        } elseif ($sync_type === 'restore_product') {
+            $product_sku = $stored_sku;
+            $transient_key = 'wc_mss_restore_' . $product_id . '_' . md5($store_url);
+
+            if (empty($product_sku)) {
+                return [
+                    'rejection' => 'Product SKU not found for restoration',
+                    'message' => 'Product SKU not found for restoration',
+                    'log' => sprintf('Product restoration data not found for ID %d, queue item %d failed', $product_id, $item_id),
+                ];
+            }
+
+            // Restore product on remote store
+            $result = $sync_engine->restore_product_on_store(
+                $product_id,
+                $product_sku,
+                $store_url,
+                $store_config,
+                $queue_item['source']
+            );
+
+        } elseif ($sync_type === 'delete_variation') {
+            $product_sku = $stored_sku;
+            $parent_id = $stored_extra['parent_id'] ?? null;
+            $transient_key = 'wc_mss_delete_var_' . $product_id . '_' . md5($store_url);
+
+            if (empty($product_sku) || empty($parent_id)) {
+                return [
+                    'rejection' => 'Variation data not found for deletion',
+                    'message' => 'Variation data not found for deletion',
+                    'log' => sprintf('Variation deletion data not found for ID %d, queue item %d failed', $product_id, $item_id),
+                ];
+            }
+
+            // Delete variation from remote store
+            $result = $sync_engine->delete_variation_from_store(
+                $product_id,
+                $product_sku,
+                $parent_id,
+                $store_url,
+                $store_config,
+                $queue_item['source']
+            );
+
+        } elseif ($sync_type === 'delete_orphan') {
+            $product_sku = $stored_sku;
+            $remote_product_id = $stored_extra['remote_product_id'] ?? null;
+            $transient_key = 'wc_mss_orphan_delete_' . $product_id . '_' . md5($store_url);
+
+            // Need either remote_product_id OR sku for deletion
+            if (empty($remote_product_id) && empty($product_sku)) {
+                return [
+                    'rejection' => 'Orphan data not found (need remote_product_id or sku)',
+                    'message' => 'Orphan data not found',
+                    'log' => sprintf('Orphan deletion data not found for ID %d, queue item %d failed', $product_id, $item_id),
+                ];
+            }
+
+            // Delete orphan product (sync engine will look up by SKU if remote_product_id is empty)
+            $result = $sync_engine->delete_orphan_product_from_store(
+                $product_id,
+                $product_sku ?: '',
+                $remote_product_id,
+                $store_url,
+                $store_config,
+                $queue_item['source']
+            );
+
+        } else {
+            // Regular sync (create/update)
+            $product = wc_get_product($product_id);
+
+            if (!$product) {
+                // Product no longer exists, mark as failed
+                return [
+                    'rejection' => 'Product not found',
+                    'message' => 'Product not found',
+                    'log' => sprintf('Product ID %d not found, queue item %d failed', $product_id, $item_id),
+                ];
+            }
+
+            // Skip non-published products - only published products should be synced to remote stores
+            if ($product->get_status() !== 'publish') {
+                return [
+                    'skipped' => true,
+                    'message' => 'Not published (' . $product->get_status() . ')',
+                    'log' => sprintf(
+                        'Skipping sync for product %s (ID %d) - status is "%s", only published products are synced',
+                        $product->get_sku() ?: 'no-sku',
+                        $product_id,
+                        $product->get_status()
+                    ),
+                ];
+            }
+
+            // Re-check exclusion at processing time — catches products moved to an excluded
+            // category after being queued, and variations whose queue-time check used empty categories
+            $exclusion_target = $product->is_type('variation')
+                ? (wc_get_product($product->get_parent_id()) ?: $product)
+                : $product;
+            if (WC_Multi_Store_Product_Exclusion_Filter::should_exclude($exclusion_target, $store_config)) {
+                return [
+                    'skipped' => true,
+                    'message' => 'Excluded by category/tag filter',
+                    'log' => sprintf(
+                        'Product %s (ID %d) skipped for store %s: excluded by category/tag filter',
+                        $product->get_sku() ?: 'no-sku',
+                        $product_id,
+                        $store_url
+                    ),
+                ];
+            }
+
+            // Sync product to this specific store
+            $result = $sync_engine->sync_product_to_store(
+                $product,
+                $store_url,
+                $store_config,
+                $sync_type,
+                $queue_item['source']
+            );
+        }
+
+        return ['result' => $result, 'transient_key' => $transient_key];
+    }
+
+    private function record_item_failure(
+        int $item_id,
+        int $product_id,
+        string $store_url,
+        string $message,
+        ?string $error_code = null,
+        bool $classify = true
+    ): string {
+        $message = WC_Multi_Store_API_Client::sanitize_error_message($message);
+        $local_enqueue_error = $error_code === 'full_sync_enqueue_failed';
+        $no_retry = $classify && !$local_enqueue_error && (
+            str_contains($message, 'Product not found on remote store')
+            || str_contains($message, 'Product has no SKU')
+            || str_contains($message, 'is already used by another product')
+        );
+
+        WC_Multi_Store_Queue_Table::mark_failed($item_id, $message, $no_retry);
+        WC_Multi_Store_Email_Notifications::trigger_sync_failed($product_id, $store_url, $message);
+        if (!$no_retry && !$local_enqueue_error) {
+            WC_Multi_Store_Circuit_Breaker::record_failure($store_url);
+            if (WC_Multi_Store_Circuit_Breaker::is_open($store_url)) {
+                WC_Multi_Store_Email_Notifications::trigger_api_error($store_url, $message);
+            }
+        }
+
+        return $message;
     }
 
     /**

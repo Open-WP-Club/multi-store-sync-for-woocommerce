@@ -172,6 +172,20 @@ class QueueTableTest extends WC_Multi_Store_TestCase
         $this->assertEquals(99, $result);
     }
 
+    public function test_add_returns_false_when_promoting_a_pending_row_fails(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $this->expectEnqueueLock($wpdb);
+        $wpdb->shouldReceive('prepare')->andReturn('SELECT ...');
+        $wpdb->shouldReceive('get_row')->once()
+            ->andReturn(['id' => 99, 'status' => 'pending', 'sync_type' => 'quantity']);
+        $wpdb->shouldReceive('update')->once()->andReturn(false);
+
+        $this->assertFalse(WC_Multi_Store_Queue_Table::add(42, 'https://store.com', 'full_product'));
+    }
+
     public function test_add_keeps_wider_sync_type_when_new_request_is_narrower(): void
     {
         global $wpdb;

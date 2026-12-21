@@ -39,7 +39,7 @@ class WC_Multi_Store_Sync_Previewer {
      *
      * @param int $product_id Local product ID
      * @param array $stores Array of store configurations
-     * @param string $sync_type Sync type: full_product|price_quantity|quantity
+     * @param string $sync_type Sync type: full_product|price_quantity_categories|price_quantity|quantity
      * @return array Preview results with before/after comparisons
      */
     public function preview_product_sync(int $product_id, array $stores, string $sync_type = 'full_product'): array {
@@ -86,10 +86,19 @@ class WC_Multi_Store_Sync_Previewer {
     private function preview_product_to_store(WC_Product $product, string $store_url, array $store_config, string $sync_type): array {
         // Initialize API client for this store
         $settings = get_option('wc_multi_store_sync_settings', []);
-        $api = WC_Multi_Store_API_Client::for_store($store_url, $store_config);
+        $api = $this->api_client ?? WC_Multi_Store_API_Client::for_store($store_url, $store_config);
 
         // Get current state from remote store
-        $remote_product = $this->get_remote_product($api, $product, $settings);
+        $remote_product = (new WC_Multi_Store_Remote_Product_Manager())->find_remote_product(
+            $api, $product, $settings['match_products_by'] ?? 'sku', $store_url, fresh: true, persist: false
+        );
+        if (is_wp_error($remote_product)) {
+            return [
+                'success' => false,
+                'store_url' => $store_url,
+                'message' => $remote_product->get_error_message(),
+            ];
+        }
 
         // Build data that would be synced
         $sync_data = $this->build_sync_data($product, $sync_type, $store_config);
@@ -113,139 +122,17 @@ class WC_Multi_Store_Sync_Previewer {
     }
 
     /**
-     * Get remote product from store
-     *
-     * @param WC_Multi_Store_API_Client $api API client
-     * @param WC_Product $product Local product
-     * @param array $settings Plugin settings
-     * @return array|null Remote product data or null if not found
-     */
-    private function get_remote_product(WC_Multi_Store_API_Client $api, WC_Product $product, array $settings): ?array {
-        $match_by = $settings['match_products_by'] ?? 'sku';
-
-        try {
-            if ($match_by === 'sku' && $product->get_sku()) {
-                $remote_products = $api->get_products($product->get_sku(), 'sku');
-                if (!empty($remote_products) && is_array($remote_products)) {
-                    return $remote_products[0];
-                }
-            } elseif ($match_by === 'slug') {
-                $remote_products = $api->get_products($product->get_slug(), 'slug');
-                if (!empty($remote_products) && is_array($remote_products)) {
-                    return $remote_products[0];
-                }
-            }
-        } catch (Exception $e) {
-            // Product doesn't exist on remote
-            return null;
-        }
-
-        return null;
-    }
-
-    /**
-     * Build sync data based on sync type
-     *
-     * @param WC_Product $product Product object
-     * @param string $sync_type Sync type
-     * @param array $store_config Store configuration
-     * @return array Sync data
+     * Build the base sync payload with the same pricing and stock rules.
      */
     private function build_sync_data(WC_Product $product, string $sync_type, array $store_config): array {
-        return match ($sync_type) {
-            'full_product' => $this->build_full_product_data($product, $store_config),
-            'price_quantity' => $this->build_price_quantity_data($product, $store_config),
-            'quantity' => $this->build_quantity_data($product, $store_config),
-            default => [],
-        };
-    }
-
-    /**
-     * Build full product data
-     *
-     * @param WC_Product $product Product object
-     * @param array $store_config Store configuration
-     * @return array Product data
-     */
-    private function build_full_product_data(WC_Product $product, array $store_config): array {
-        return [
-            'name' => $product->get_name(),
-            'type' => $product->get_type(),
-            'status' => $product->get_status(),
-            'sku' => $product->get_sku(),
-            'regular_price' => $this->apply_pricing_rules($product->get_regular_price(), $store_config),
-            'sale_price' => $this->apply_pricing_rules($product->get_sale_price(), $store_config),
-            'description' => $product->get_description(),
-            'short_description' => $product->get_short_description(),
-            'manage_stock' => $product->get_manage_stock(),
-            'stock_quantity' => $this->apply_stock_allocation($product->get_stock_quantity(), $store_config),
-            'stock_status' => $product->get_stock_status(),
-            'weight' => $product->get_weight(),
-            'length' => $product->get_length(),
-            'width' => $product->get_width(),
-            'height' => $product->get_height(),
-        ];
-    }
-
-    /**
-     * Build price and quantity data
-     *
-     * @param WC_Product $product Product object
-     * @param array $store_config Store configuration
-     * @return array Price and quantity data
-     */
-    private function build_price_quantity_data(WC_Product $product, array $store_config): array {
-        return [
-            'regular_price' => $this->apply_pricing_rules($product->get_regular_price(), $store_config),
-            'sale_price' => $this->apply_pricing_rules($product->get_sale_price(), $store_config),
-            'stock_quantity' => $this->apply_stock_allocation($product->get_stock_quantity(), $store_config),
-            'stock_status' => $product->get_stock_status(),
-        ];
-    }
-
-    /**
-     * Build quantity data
-     *
-     * @param WC_Product $product Product object
-     * @param array $store_config Store configuration
-     * @return array Quantity data
-     */
-    private function build_quantity_data(WC_Product $product, array $store_config): array {
-        return [
-            'stock_quantity' => $this->apply_stock_allocation($product->get_stock_quantity(), $store_config),
-            'stock_status' => $product->get_stock_status(),
-        ];
-    }
-
-    /**
-     * Apply pricing rules to a price
-     *
-     * @param string|float $price Original price
-     * @param array $store_config Store configuration
-     * @return string|float Modified price
-     */
-    private function apply_pricing_rules(string|float $price, array $store_config): string|float {
-        if (empty($price) || empty($store_config['pricing_rules']) || !class_exists('WC_Multi_Store_Pricing_Rules')) {
-            return $price;
+        if (!in_array($sync_type, ['full_product', 'price_quantity_categories', 'price_quantity', 'quantity'], true)) {
+            return [];
         }
 
-        $preview = WC_Multi_Store_Pricing_Rules::preview_price((float) $price, $store_config['pricing_rules']);
-        return $preview['adjusted'];
-    }
-
-    /**
-     * Apply stock allocation rules
-     *
-     * @param int|null $stock_quantity Original stock quantity
-     * @param array $store_config Store configuration
-     * @return int|null Modified stock quantity
-     */
-    private function apply_stock_allocation(int|null $stock_quantity, array $store_config): int|null {
-        if (empty($stock_quantity) || empty($store_config['stock_allocation_rules']) || !class_exists('WC_Multi_Store_Stock_Allocator')) {
-            return $stock_quantity;
-        }
-
-        return WC_Multi_Store_Stock_Allocator::calculate_allocation($stock_quantity, $store_config['stock_allocation_rules']);
+        $product_data = (new WC_Multi_Store_Product_Extractor(cache_taxonomy_terms: false))->build_product_data($product, $sync_type);
+        $product_data = (new WC_Multi_Store_Product_Transformer())->apply_price_and_stock_rules($product_data, $product, $store_config);
+        unset($product_data['downloads']);
+        return $product_data;
     }
 
     /**
@@ -460,7 +347,9 @@ class WC_Multi_Store_Sync_Previewer {
         }
 
         if (is_array($value)) {
-            return implode(', ', $value);
+            return array_filter($value, 'is_array')
+                ? (string) wp_json_encode($value)
+                : implode(', ', $value);
         }
 
         // Truncate long text

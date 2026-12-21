@@ -22,15 +22,15 @@ class WC_Multi_Store_Weekly_Verification_Report_Repository {
     /**
      * Create/upgrade the verification reports table
      *
-     * @return void
+     * @return bool
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::TABLE_NAME;
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE IF NOT EXISTS $table_name (
+        $sql = "CREATE TABLE $table_name (
             id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
             started_at datetime NOT NULL,
             completed_at datetime DEFAULT NULL,
@@ -49,10 +49,13 @@ class WC_Multi_Store_Weekly_Verification_Report_Repository {
             KEY status (status)
         ) $charset_collate;";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
 
         WC_Multi_Store_Logger::write('Weekly verification reports table created/updated');
+
+        return true;
     }
 
     /**

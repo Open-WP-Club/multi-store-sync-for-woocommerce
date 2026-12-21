@@ -40,7 +40,7 @@ class WC_Multi_Store_Remote_Order_Table {
     /**
      * Create database tables on activation
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $orders_table = $wpdb->prefix . self::ORDERS_TABLE;
@@ -48,43 +48,36 @@ class WC_Multi_Store_Remote_Order_Table {
         $charset_collate = $wpdb->get_charset_collate();
 
         // Create remote orders table
-        $sql_orders = "CREATE TABLE IF NOT EXISTS {$orders_table} (
-            id                bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-            remote_order_id   bigint(20) UNSIGNED NOT NULL,
-            remote_store_url  varchar(255) NOT NULL,
-            order_number      varchar(50) NOT NULL,
-            order_key         varchar(100) DEFAULT NULL,
-
-            customer_id       bigint(20) UNSIGNED DEFAULT NULL,
-            customer_email    varchar(100) DEFAULT NULL,
-            customer_name     varchar(200) DEFAULT NULL,
-
-            status            varchar(50) NOT NULL,
-            currency          varchar(10) NOT NULL,
-            total             decimal(10,2) NOT NULL,
-            subtotal          decimal(10,2) DEFAULT 0,
-            tax_total         decimal(10,2) DEFAULT 0,
-            shipping_total    decimal(10,2) DEFAULT 0,
-            discount_total    decimal(10,2) DEFAULT 0,
-
-            payment_method    varchar(100) DEFAULT NULL,
+        $sql_orders = "CREATE TABLE {$orders_table} (
+            id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+            remote_order_id bigint(20) UNSIGNED NOT NULL,
+            remote_store_url varchar(255) NOT NULL,
+            order_number varchar(50) NOT NULL,
+            order_key varchar(100) DEFAULT NULL,
+            customer_id bigint(20) UNSIGNED DEFAULT NULL,
+            customer_email varchar(100) DEFAULT NULL,
+            customer_name varchar(200) DEFAULT NULL,
+            status varchar(50) NOT NULL,
+            currency varchar(10) NOT NULL,
+            total decimal(10,2) NOT NULL,
+            subtotal decimal(10,2) DEFAULT 0,
+            tax_total decimal(10,2) DEFAULT 0,
+            shipping_total decimal(10,2) DEFAULT 0,
+            discount_total decimal(10,2) DEFAULT 0,
+            payment_method varchar(100) DEFAULT NULL,
             payment_method_title varchar(200) DEFAULT NULL,
-            transaction_id    varchar(200) DEFAULT NULL,
-
-            date_created      datetime NOT NULL,
-            date_modified     datetime DEFAULT NULL,
-            date_paid         datetime DEFAULT NULL,
-            date_completed    datetime DEFAULT NULL,
-
-            billing_address   longtext DEFAULT NULL,
-            shipping_address  longtext DEFAULT NULL,
-            line_items        longtext NOT NULL,
-            order_meta        longtext DEFAULT NULL,
-
-            synced_at         datetime NOT NULL,
-            last_updated      datetime DEFAULT NULL,
-            sync_hash         varchar(64) DEFAULT NULL,
-
+            transaction_id varchar(200) DEFAULT NULL,
+            date_created datetime NOT NULL,
+            date_modified datetime DEFAULT NULL,
+            date_paid datetime DEFAULT NULL,
+            date_completed datetime DEFAULT NULL,
+            billing_address longtext DEFAULT NULL,
+            shipping_address longtext DEFAULT NULL,
+            line_items longtext NOT NULL,
+            order_meta longtext DEFAULT NULL,
+            synced_at datetime NOT NULL,
+            last_updated datetime DEFAULT NULL,
+            sync_hash varchar(64) DEFAULT NULL,
             PRIMARY KEY (id),
             UNIQUE KEY remote_order_store (remote_order_id, remote_store_url(100)),
             KEY remote_store_url (remote_store_url),
@@ -96,34 +89,35 @@ class WC_Multi_Store_Remote_Order_Table {
         ) {$charset_collate};";
 
         // Create remote order items table
-        $sql_items = "CREATE TABLE IF NOT EXISTS {$items_table} (
-            id                bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-            remote_order_id   bigint(20) UNSIGNED NOT NULL,
-            product_id        bigint(20) UNSIGNED DEFAULT NULL,
+        $sql_items = "CREATE TABLE {$items_table} (
+            id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+            remote_order_id bigint(20) UNSIGNED NOT NULL,
+            product_id bigint(20) UNSIGNED DEFAULT NULL,
             remote_product_id bigint(20) UNSIGNED DEFAULT NULL,
-            product_name      varchar(255) NOT NULL,
-            product_sku       varchar(100) DEFAULT NULL,
-            quantity          int(11) NOT NULL,
-            subtotal          decimal(10,2) NOT NULL,
-            total             decimal(10,2) NOT NULL,
-            tax_total         decimal(10,2) DEFAULT 0,
-            meta_data         longtext DEFAULT NULL,
-
+            product_name varchar(255) NOT NULL,
+            product_sku varchar(100) DEFAULT NULL,
+            quantity int(11) NOT NULL,
+            subtotal decimal(10,2) NOT NULL,
+            total decimal(10,2) NOT NULL,
+            tax_total decimal(10,2) DEFAULT 0,
+            meta_data longtext DEFAULT NULL,
             PRIMARY KEY (id),
             KEY remote_order_id (remote_order_id),
             KEY product_id (product_id),
             KEY product_sku (product_sku)
         ) {$charset_collate};";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql_orders);
-        dbDelta($sql_items);
+        if (!WC_Multi_Store_Database_Schema::apply($sql_orders, $sql_items)) {
+            return false;
+        }
 
         // Store database version
         update_option(self::ORDERS_TABLE . '_db_version', self::DB_VERSION);
 
         // Log table creation
         WC_Multi_Store_Logger::write('Remote order tables created: ' . $orders_table . ', ' . $items_table);
+
+        return true;
     }
 
     /**

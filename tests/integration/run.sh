@@ -29,7 +29,7 @@ composer install --working-dir="$runtime_directory" --no-dev --optimize-autoload
     php --version
 '
 "${compose[@]}" exec -T db mariadb -uroot -pintegration-only -e 'CREATE DATABASE source; CREATE DATABASE target;'
-wp() { "${compose[@]}" exec -T "$1" php /tmp/wp-cli.phar --allow-root "${@:2}"; }
+wp() { "${compose[@]}" exec -T "$1" php -d memory_limit=512M /tmp/wp-cli.phar --allow-root "${@:2}"; }
 for site in source target; do
     "${compose[@]}" exec -T "$site" curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /tmp/wp-cli.phar
     wp "$site" core install --url="http://$site" --title="Integration $site" --admin_user=integration --admin_password=integration-only --admin_email=integration@example.test --skip-email
@@ -45,7 +45,9 @@ for site in source target; do
         wp "$site" redis enable
         wp "$site" redis status
     fi
-    wp "$site" plugin activate multi-store-sync-for-woocommerce
+    # WooCommerce onboarding can redirect and stop WP-CLI in its automatic admin context.
+    wp "$site" --context=cli plugin activate multi-store-sync-for-woocommerce
+    wp "$site" --context=cli plugin is-active multi-store-sync-for-woocommerce
     wp "$site" core version
     wp "$site" plugin get woocommerce --field=version
  done

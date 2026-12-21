@@ -11,3 +11,6 @@ define('WC_MSS_PLUGIN_FILE', __DIR__ . '/wc-multi-store-sync.php');
 define('WC_MSS_PLUGIN_DIR', __DIR__ . '/');
 define('WC_MSS_PLUGIN_URL', 'https://example.com/wp-content/plugins/wc-multi-store-sync/');
 define('WC_MSS_PLUGIN_BASENAME', 'wc-multi-store-sync/wc-multi-store-sync.php');
+
+// WordPress defines this in wp-config.php.
+define('DB_NAME', 'wordpress');

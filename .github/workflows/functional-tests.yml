@@ -70,3 +70,22 @@ jobs:
 
       - name: Run JS tests
         run: npm test
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+
+      - name: Run Docker integration tests on PHP 8.3
+        env:
+          WC_MSS_PHP_VERSION: '8.3'
+        run: bash tests/integration/run.sh

@@ -26,13 +26,13 @@ class WC_Multi_Store_Sync_History {
     /**
      * Create database table on activation
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::$table_name;
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE IF NOT EXISTS {$table_name} (
+        $sql = "CREATE TABLE {$table_name} (
             id bigint(20) NOT NULL AUTO_INCREMENT,
             product_id bigint(20) NOT NULL,
             product_sku varchar(200) DEFAULT '',
@@ -43,9 +43,9 @@ class WC_Multi_Store_Sync_History {
             status varchar(20) NOT NULL,
             message text,
             remote_product_id bigint(20) DEFAULT NULL,
-            duration_ms int DEFAULT NULL,
+            duration_ms int(11) DEFAULT NULL,
             memory_mb decimal(10,2) DEFAULT NULL,
-            api_calls int DEFAULT 0,
+            api_calls int(11) DEFAULT 0,
             created_at datetime DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY  (id),
             KEY product_id (product_id),
@@ -61,11 +61,14 @@ class WC_Multi_Store_Sync_History {
             KEY product_created (product_id, created_at)
         ) {$charset_collate};";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
 
         // Log table creation
         WC_Multi_Store_Logger::write('Sync history table created: ' . $table_name);
+
+        return true;
     }
 
     /**

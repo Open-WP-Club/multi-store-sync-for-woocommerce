@@ -60,13 +60,13 @@ class WC_Multi_Store_API_Usage_Tracker {
     /**
      * Create API usage table
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::TABLE_NAME;
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE IF NOT EXISTS {$table_name} (
+        $sql = "CREATE TABLE {$table_name} (
             id bigint(20) NOT NULL AUTO_INCREMENT,
             store_url varchar(255) NOT NULL,
             endpoint varchar(255) NOT NULL,
@@ -88,8 +88,11 @@ class WC_Multi_Store_API_Usage_Tracker {
             KEY success_created (success, created_at)
         ) $charset_collate;";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

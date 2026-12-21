@@ -283,12 +283,6 @@ parameters:
 			path: includes/queue-manager.php
 
 		-
-			message: '#^If condition is always false\.$#'
-			identifier: if.alwaysFalse
-			count: 1
-			path: includes/queue-manager.php
-
-		-
 			message: '#^PHPDoc tag @return with type bool is not subtype of native type int\|false\.$#'
 			identifier: return.phpDocType
 			count: 3
@@ -373,18 +367,6 @@ parameters:
 			path: includes/sync-engine.php
 
 		-
-			message: '#^Constant DB_NAME not found\.$#'
-			identifier: constant.notFound
-			count: 1
-			path: includes/sync-history.php
-
-		-
-			message: '#^Property WC_Multi_Store_Sync_Previewer\:\:\$api_client is never read, only written\.$#'
-			identifier: property.onlyWritten
-			count: 1
-			path: includes/sync-previewer.php
-
-		-
 			message: '#^Unreachable statement \- code above always terminates\.$#'
 			identifier: deadCode.unreachable
 			count: 5
@@ -431,18 +413,6 @@ parameters:
 			identifier: argument.type
 			count: 1
 			path: includes/weekly-verification-comparator.php
-
-		-
-			message: '#^Call to function is_object\(\) with non\-empty\-array will always evaluate to false\.$#'
-			identifier: function.impossibleType
-			count: 1
-			path: includes/weekly-verification-remote-data-fetcher.php
-
-		-
-			message: '#^Call to function is_object\(\) with stdClass will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: includes/weekly-verification-remote-data-fetcher.php
 
 		-
 			message: '#^Parameter \#2 \$args of function as_unschedule_all_actions expects array, null given\.$#'

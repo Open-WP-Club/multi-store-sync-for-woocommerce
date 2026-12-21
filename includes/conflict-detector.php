@@ -51,13 +51,13 @@ class WC_Multi_Store_Conflict_Detector {
     /**
      * Create database tables for hashes and conflict log
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $charset_collate = $wpdb->get_charset_collate();
 
         $hashes_table = $wpdb->prefix . self::HASHES_TABLE;
-        $sql_hashes = "CREATE TABLE IF NOT EXISTS {$hashes_table} (
+        $sql_hashes = "CREATE TABLE {$hashes_table} (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             local_product_id bigint(20) unsigned NOT NULL,
             store_url_hash varchar(32) NOT NULL,
@@ -71,7 +71,7 @@ class WC_Multi_Store_Conflict_Detector {
         ) {$charset_collate};";
 
         $log_table = $wpdb->prefix . self::LOG_TABLE;
-        $sql_log = "CREATE TABLE IF NOT EXISTS {$log_table} (
+        $sql_log = "CREATE TABLE {$log_table} (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             local_product_id bigint(20) unsigned NOT NULL,
             remote_product_id bigint(20) unsigned NOT NULL,
@@ -81,7 +81,9 @@ class WC_Multi_Store_Conflict_Detector {
             resolved tinyint(1) NOT NULL DEFAULT 0,
             resolution varchar(50) DEFAULT NULL,
             resolved_at datetime DEFAULT NULL,
+            legacy_entry_key char(64) DEFAULT NULL,
             PRIMARY KEY (id),
+            UNIQUE KEY idx_legacy_entry_key (legacy_entry_key),
             KEY idx_resolved (resolved),
             KEY idx_store_url (store_url(191)),
             KEY idx_detected_at (detected_at),
@@ -90,78 +92,112 @@ class WC_Multi_Store_Conflict_Detector {
             KEY idx_product_resolved (local_product_id, resolved)
         ) {$charset_collate};";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql_hashes);
-        dbDelta($sql_log);
-
-        self::maybe_migrate_from_options();
+        if (!WC_Multi_Store_Database_Schema::apply($sql_hashes, $sql_log) || !self::maybe_migrate_from_options()) {
+            return false;
+        }
 
         WC_Multi_Store_Logger::write('Conflict detector tables created/upgraded');
+
+        return true;
     }
 
     /**
      * One-time migration from wp_options to dedicated tables
      */
-    public static function maybe_migrate_from_options(): void {
+    public static function maybe_migrate_from_options(): bool {
         if (get_option('wc_mss_conflict_db_migrated')) {
-            return;
+            return true;
         }
 
         global $wpdb;
 
-        // Migrate hashes
         $old_hashes = get_option(self::LEGACY_HASH_OPTION_KEY, []);
-        if (!empty($old_hashes)) {
-            $hashes_table = $wpdb->prefix . self::HASHES_TABLE;
-            foreach ($old_hashes as $key => $entry) {
-                // Key format: "{product_id}_{md5(store_url)}"
-                $parts = explode('_', $key, 2);
-                if (count($parts) !== 2) {
-                    continue;
-                }
-                $local_product_id = (int) $parts[0];
-                $store_url_hash   = $parts[1];
-
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Conflict state uses custom tables; cached hashes or decisions could resolve the wrong product state.
-                $wpdb->query($wpdb->prepare(
-                    "INSERT IGNORE INTO {$hashes_table}
-                        (local_product_id, store_url_hash, store_url, hash, snapshot, updated_at)
-                     VALUES (%d, %s, %s, %s, %s, %s)",
-                    $local_product_id,
-                    $store_url_hash,
-                    '',
-                    $entry['hash'] ?? '',
-                    wp_json_encode($entry['snapshot'] ?? null),
-                    isset($entry['timestamp'])
-                        ? gmdate('Y-m-d H:i:s', $entry['timestamp'])
-                        : current_time('mysql', true)
-                ));
-            }
-            delete_option(self::LEGACY_HASH_OPTION_KEY);
-        }
-
-        // Migrate conflict log
         $old_log = get_option(self::LEGACY_CONFLICT_LOG_KEY, []);
-        if (!empty($old_log)) {
-            $log_table = $wpdb->prefix . self::LOG_TABLE;
-            foreach (array_reverse($old_log) as $entry) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Conflict state uses custom tables; cached hashes or decisions could resolve the wrong product state.
-                $wpdb->insert($log_table, [
-                    'local_product_id'  => (int) ($entry['local_product_id'] ?? 0),
-                    'remote_product_id' => (int) ($entry['remote_product_id'] ?? 0),
-                    'store_url'         => $entry['store_url'] ?? '',
-                    'changed_fields'    => wp_json_encode($entry['changed_fields'] ?? []),
-                    'detected_at'       => $entry['detected_at'] ?? current_time('mysql'),
-                    'resolved'          => (int) ($entry['resolved'] ?? 0),
-                    'resolution'        => $entry['resolution'] ?? null,
-                    'resolved_at'       => $entry['resolved_at'] ?? null,
-                ], ['%d', '%d', '%s', '%s', '%s', '%d', '%s', '%s']);
+        if ((!is_array($old_hashes) && !empty($old_hashes)) || (!is_array($old_log) && !empty($old_log))) {
+            WC_Multi_Store_Logger::write('Conflict history migration found invalid legacy option data', 'error');
+            return false;
+        }
+        $old_hashes = is_array($old_hashes) ? $old_hashes : [];
+        $old_log = is_array($old_log) ? $old_log : [];
+
+        $hashes_table = $wpdb->prefix . self::HASHES_TABLE;
+        foreach ($old_hashes as $key => $entry) {
+            // Key format: "{product_id}_{md5(store_url)}"
+            $parts = explode('_', (string) $key, 2);
+            if (count($parts) !== 2 || !is_array($entry)) {
+                WC_Multi_Store_Logger::write('Conflict history migration found an invalid legacy snapshot', 'error');
+                return false;
             }
-            delete_option(self::LEGACY_CONFLICT_LOG_KEY);
+            $snapshot = wp_json_encode($entry['snapshot'] ?? null);
+            if ($snapshot === false) {
+                return false;
+            }
+
+            // Preserve a newer snapshot if this row has already been migrated.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Legacy snapshot migration.
+            $copied = $wpdb->query($wpdb->prepare(
+                "INSERT INTO {$hashes_table}
+                    (local_product_id, store_url_hash, store_url, hash, snapshot, updated_at)
+                 VALUES (%d, %s, %s, %s, %s, %s)
+                 ON DUPLICATE KEY UPDATE id = id",
+                (int) $parts[0],
+                $parts[1],
+                '',
+                $entry['hash'] ?? '',
+                $snapshot,
+                isset($entry['timestamp'])
+                    ? gmdate('Y-m-d H:i:s', $entry['timestamp'])
+                    : current_time('mysql', true)
+            ));
+            if ($copied === false) {
+                return false;
+            }
         }
 
-        update_option('wc_mss_conflict_db_migrated', true, false);
+        $log_table = $wpdb->prefix . self::LOG_TABLE;
+        foreach (array_reverse($old_log, true) as $key => $entry) {
+            if (!is_array($entry)) {
+                WC_Multi_Store_Logger::write('Conflict history migration found an invalid legacy log entry', 'error');
+                return false;
+            }
+            $changed_fields = wp_json_encode($entry['changed_fields'] ?? []);
+            $encoded_entry = wp_json_encode([$key, $entry]);
+            if ($changed_fields === false || $encoded_entry === false) {
+                return false;
+            }
+
+            // The original array key distinguishes otherwise identical log entries.
+            $entry_key = hash('sha256', $encoded_entry);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Retry-safe legacy log migration.
+            $copied = $wpdb->query($wpdb->prepare(
+                "INSERT INTO {$log_table}
+                    (local_product_id, remote_product_id, store_url, changed_fields, detected_at, resolved,
+                     resolution, resolved_at, legacy_entry_key)
+                 VALUES (%d, %d, %s, %s, %s, %d, NULLIF(%s, ''), NULLIF(%s, ''), %s)
+                 ON DUPLICATE KEY UPDATE id = id",
+                (int) ($entry['local_product_id'] ?? 0),
+                (int) ($entry['remote_product_id'] ?? 0),
+                $entry['store_url'] ?? '',
+                $changed_fields,
+                $entry['detected_at'] ?? current_time('mysql', true),
+                (int) ($entry['resolved'] ?? 0),
+                $entry['resolution'] ?? '',
+                $entry['resolved_at'] ?? '',
+                $entry_key
+            ));
+            if ($copied === false) {
+                return false;
+            }
+        }
+
+        if (($old_hashes !== [] && !delete_option(self::LEGACY_HASH_OPTION_KEY))
+            || ($old_log !== [] && !delete_option(self::LEGACY_CONFLICT_LOG_KEY))
+            || !update_option('wc_mss_conflict_db_migrated', true, false)) {
+            return false;
+        }
         WC_Multi_Store_Logger::write('Conflict detector: migrated from wp_options to DB tables');
+
+        return true;
     }
 
     /**

@@ -111,10 +111,10 @@ class WC_Multi_Store_Weekly_Sync_Verifier {
     /**
      * Create database table for verification reports
      *
-     * @return void
+     * @return bool
      */
-    public static function create_table(): void {
-        WC_Multi_Store_Weekly_Verification_Report_Repository::create_table();
+    public static function create_table(): bool {
+        return WC_Multi_Store_Weekly_Verification_Report_Repository::create_table();
     }
 
     /**

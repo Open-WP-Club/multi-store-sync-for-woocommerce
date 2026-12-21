@@ -45,6 +45,8 @@ add_action('before_woocommerce_init', function() {
  */
 class WC_Multi_Store_Sync {
 
+    private const DB_VERSION = '1.10';
+
     /**
      * Single instance of the class
      *
@@ -292,23 +294,56 @@ class WC_Multi_Store_Sync {
             return;
         }
 
-        $db_version = get_option('wc_mss_db_version', '0');
-        $current_version = '1.9'; // Increment this when adding new tables or columns
+        $this->upgrade_database();
+    }
 
-        if (version_compare($db_version, $current_version, '<')) {
-            // Create any missing tables and upgrade existing ones
-            WC_Multi_Store_Sync_History::create_table();
-            WC_Multi_Store_Queue_Table::create_table(); // Now also adds product_sku and extra_data columns
-            WC_Multi_Store_API_Usage_Tracker::create_table();
-            WC_Multi_Store_Stock_Verifier::create_table();
-            WC_Multi_Store_Deletion_Audit::create_table();
-            WC_Multi_Store_Remote_Order_Table::create_table();
-            WC_Multi_Store_Weekly_Sync_Verifier::create_table();
-            WC_Multi_Store_Webhook_Logger::create_table();
-            WC_Multi_Store_Dead_Letter_Queue::create_table();
+    private function upgrade_database(): void {
+        if (version_compare(get_option('wc_mss_db_version', '0'), self::DB_VERSION, '>=')) {
+            return;
+        }
 
-            update_option('wc_mss_db_version', $current_version);
-            WC_Multi_Store_Logger::write('Database upgraded to version ' . $current_version);
+        global $wpdb;
+        $lock_name = 'wc_mss_schema_' . md5(DB_NAME . '|' . $wpdb->prefix);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Session lock serializes schema updates.
+        if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock_name)) !== 1) {
+            return;
+        }
+
+        try {
+            // The first version read may have been cached before another worker finished.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Read the core options table under the schema lock.
+            $stored_version = $wpdb->get_var("SELECT option_value FROM {$wpdb->options} WHERE option_name = 'wc_mss_db_version'");
+            if (version_compare((string) $stored_version, self::DB_VERSION, '>=')) {
+                return;
+            }
+
+            $tables = [
+                WC_Multi_Store_Sync_History::class,
+                WC_Multi_Store_Queue_Table::class,
+                WC_Multi_Store_API_Usage_Tracker::class,
+                WC_Multi_Store_Stock_Verifier::class,
+                WC_Multi_Store_Deletion_Audit::class,
+                WC_Multi_Store_Remote_Order_Table::class,
+                WC_Multi_Store_Weekly_Sync_Verifier::class,
+                WC_Multi_Store_Webhook_Logger::class,
+                WC_Multi_Store_Dead_Letter_Queue::class,
+                WC_Multi_Store_Conflict_Detector::class,
+            ];
+            foreach ($tables as $table) {
+                if (!$table::create_table()) {
+                    WC_Multi_Store_Logger::write('Database upgrade incomplete at ' . $table, 'error');
+                    return;
+                }
+            }
+
+            if (update_option('wc_mss_db_version', self::DB_VERSION)) {
+                WC_Multi_Store_Logger::write('Database upgraded to version ' . self::DB_VERSION);
+            } else {
+                WC_Multi_Store_Logger::write('Database schema upgraded but its version could not be saved', 'error');
+            }
+        } finally {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release this connection's schema lock.
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
         }
     }
 
@@ -440,35 +475,7 @@ class WC_Multi_Store_Sync {
             add_option('wc_multi_store_sync_email_settings', $default_email);
         }
 
-        // Phase 3: Create sync history table
-        WC_Multi_Store_Sync_History::create_table();
-
-        // Create queue table
-        WC_Multi_Store_Queue_Table::create_table();
-
-        // Create stock discrepancies table
-        WC_Multi_Store_Stock_Verifier::create_table();
-
-        // Phase 5: Create deletion audit table
-        WC_Multi_Store_Deletion_Audit::create_table();
-
-        // P1 Features: Create API usage table
-        WC_Multi_Store_API_Usage_Tracker::create_table();
-
-        // Remote Order Sync: Create tables
-        WC_Multi_Store_Remote_Order_Table::create_table();
-
-        // Weekly Verification: Create table
-        WC_Multi_Store_Weekly_Sync_Verifier::create_table();
-
-        // Webhook Logger: Create table
-        WC_Multi_Store_Webhook_Logger::create_table();
-
-        // Dead Letter Queue: Create table
-        WC_Multi_Store_Dead_Letter_Queue::create_table();
-
-        // Conflict Detector: Create tables (migrates from wp_options if needed)
-        WC_Multi_Store_Conflict_Detector::create_table();
+        $this->upgrade_database();
 
         // Weekly Verification: Default settings
         $default_weekly_verification = [

@@ -38,20 +38,20 @@ class WC_Multi_Store_Dead_Letter_Queue {
     /**
      * Create database table
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::TABLE_NAME;
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE IF NOT EXISTS {$table_name} (
+        $sql = "CREATE TABLE {$table_name} (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             product_id bigint(20) unsigned NOT NULL,
             product_sku varchar(100) DEFAULT NULL,
             store_url varchar(255) NOT NULL,
             sync_type varchar(50) NOT NULL DEFAULT 'full_product',
             source varchar(100) NOT NULL DEFAULT 'unknown',
-            attempts int unsigned NOT NULL DEFAULT 0,
+            attempts int(10) unsigned NOT NULL DEFAULT 0,
             last_error text DEFAULT NULL,
             extra_data text DEFAULT NULL,
             original_queue_id bigint(20) unsigned DEFAULT NULL,
@@ -68,10 +68,13 @@ class WC_Multi_Store_Dead_Letter_Queue {
             KEY idx_sync_type (sync_type)
         ) {$charset_collate};";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
 
         WC_Multi_Store_Logger::write('Dead letter queue table created/upgraded');
+
+        return true;
     }
 
     /**

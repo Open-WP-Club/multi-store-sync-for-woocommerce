@@ -25,13 +25,13 @@ class WC_Multi_Store_Deletion_Audit {
     /**
      * Create the deletion audit table
      */
-    public static function create_table(): void {
+    public static function create_table(): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::TABLE_NAME;
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE IF NOT EXISTS {$table_name} (
+        $sql = "CREATE TABLE {$table_name} (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             product_id bigint(20) unsigned NOT NULL,
             product_sku varchar(100) DEFAULT NULL,
@@ -54,10 +54,13 @@ class WC_Multi_Store_Deletion_Audit {
             KEY status (status)
         ) $charset_collate;";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
-        dbDelta($sql);
+        if (!WC_Multi_Store_Database_Schema::apply($sql)) {
+            return false;
+        }
 
         WC_Multi_Store_Logger::write('Deletion audit table created/verified');
+
+        return true;
     }
 
     /**

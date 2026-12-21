@@ -481,7 +481,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
 
     // ── SKU/slug drift: stored remote-ID fallback ────────────────
 
-    public function test_prefetch_remote_batch_data_resolves_via_stored_remote_id_when_search_value_drifted(): void
+    public function test_prefetch_remote_batch_data_prefers_stored_id_when_current_sku_matches_another_product(): void
     {
         $this->resetBatchCache();
 
@@ -518,9 +518,9 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
             null,
             [1],
             ['https://store1.com' => ['name' => 'Store 1', 'consumer_key' => 'k', 'consumer_secret' => 's']],
-            // Remote index is still keyed by the OLD sku — remote hasn't been
-            // renamed (or re-synced) yet either.
-            ['https://store1.com' => ['OLD-SKU' => 999]],
+            // The product has its old SKU remotely, and the new SKU matches
+            // a different product on the same store.
+            ['https://store1.com' => ['OLD-SKU' => 999, 'NEW-SKU' => 998]],
             'sku'
         );
 
@@ -567,6 +567,29 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $result = $method->invoke(null, $product, 'https://store1.com', ['consumer_key' => 'k', 'consumer_secret' => 's']);
 
         $this->assertSame(999, $result->id);
+    }
+
+    public function test_get_remote_product_preserves_stored_id_on_temporary_api_failure(): void
+    {
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(1);
+        $product->shouldReceive('get_sku')->andReturn('SKU');
+
+        Functions\when('get_post_meta')->justReturn('999');
+        Functions\expect('delete_post_meta')->never();
+        Functions\when('esc_url_raw')->returnArg();
+        Functions\when('esc_html')->returnArg();
+
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_product')->once()->with(999)
+            ->andReturn(new WP_Error('temporary_error', 'Unavailable', ['status' => 503]));
+        $api->shouldNotReceive('get_products');
+
+        $pool = new ReflectionProperty(WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class, 'api_client_pool');
+        $pool->setValue(null, ['https://store1.com' => $api]);
+
+        $this->expectExceptionMessage('Unavailable');
+        WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::get_remote_product($product, 'https://store1.com', []);
     }
 
     public function test_get_remote_product_uses_prefetched_cache_without_live_call(): void

@@ -15,6 +15,8 @@ if (!defined('ABSPATH')) {
  */
 class WC_Multi_Store_Product_Extractor {
 
+    public function __construct(private bool $cache_taxonomy_terms = true) {}
+
     /**
      * Build product data array for API based on sync type
      *
@@ -279,7 +281,9 @@ class WC_Multi_Store_Product_Extractor {
         }
 
         // Cache the result
-        WC_Multi_Store_Cache_Manager::set_taxonomy_terms('product_cat', $cache_key, $categories);
+        if ($this->cache_taxonomy_terms) {
+            WC_Multi_Store_Cache_Manager::set_taxonomy_terms('product_cat', $cache_key, $categories);
+        }
 
         return $categories;
     }
@@ -377,7 +381,9 @@ class WC_Multi_Store_Product_Extractor {
         }
 
         // Cache the result
-        WC_Multi_Store_Cache_Manager::set_taxonomy_terms('product_tag', $cache_key, $tags);
+        if ($this->cache_taxonomy_terms) {
+            WC_Multi_Store_Cache_Manager::set_taxonomy_terms('product_tag', $cache_key, $tags);
+        }
 
         return $tags;
     }

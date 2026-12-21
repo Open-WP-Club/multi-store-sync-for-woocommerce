@@ -516,7 +516,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     }
     // ── verify_product ────────────────────────────────────────────
 
-    public function test_run_verification_happy_path_no_discrepancies(): void
+    public function test_verification_accepts_per_store_prices_and_allocated_stock(): void
     {
         WC_Multi_Store_Settings::clear_static_cache();
 
@@ -527,6 +527,9 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             $product->shouldReceive('get_sku')->andReturn('TEST-SKU');
             $product->shouldReceive('get_slug')->andReturn('test-product');
             $product->shouldReceive('get_name')->andReturn('Test Product');
+            $product->shouldReceive('managing_stock')->andReturn(true);
+            $product->shouldReceive('get_stock_status')->andReturn('instock');
+            $product->shouldReceive('is_on_sale')->andReturn(false);
             $product->shouldReceive('get_stock_quantity')->andReturn(10);
             $product->shouldReceive('get_regular_price')->andReturn('19.99');
             $product->shouldReceive('get_sale_price')->andReturn('');
@@ -543,8 +546,8 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
                 [
                     'id' => 100,
                     'sku' => 'TEST-SKU',
-                    'stock_quantity' => 10,
-                    'regular_price' => '19.99',
+                    'stock_quantity' => 5,
+                    'regular_price' => '21.99',
                     'sale_price' => '',
                     'categories' => [],
                 ],
@@ -573,6 +576,8 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             'https://store1.com' => [
                 'consumer_key' => 'ck_test',
                 'consumer_secret' => 'cs_test',
+                'pricing_rules' => ['enabled' => true, 'type' => 'fixed', 'fixed_amount' => 2],
+                'stock_allocation_rules' => ['enabled' => true, 'type' => 'percentage', 'percentage' => 50],
             ],
         ];
 
@@ -596,6 +601,9 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             $product->shouldReceive('get_sku')->andReturn('SKU-STOCK');
             $product->shouldReceive('get_slug')->andReturn('stock-product');
             $product->shouldReceive('get_name')->andReturn('Stock Product');
+            $product->shouldReceive('managing_stock')->andReturn(true);
+            $product->shouldReceive('get_stock_status')->andReturn('instock');
+            $product->shouldReceive('is_on_sale')->andReturn(false);
             $product->shouldReceive('get_stock_quantity')->andReturn(50);
             $product->shouldReceive('get_regular_price')->andReturn('10.00');
             $product->shouldReceive('get_sale_price')->andReturn('');
@@ -645,6 +653,9 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             $product->shouldReceive('get_sku')->andReturn('MISSING-SKU');
             $product->shouldReceive('get_slug')->andReturn('missing-product');
             $product->shouldReceive('get_name')->andReturn('Missing Product');
+            $product->shouldReceive('managing_stock')->andReturn(true);
+            $product->shouldReceive('get_stock_status')->andReturn('instock');
+            $product->shouldReceive('is_on_sale')->andReturn(false);
             $product->shouldReceive('get_stock_quantity')->andReturn(10);
             $product->shouldReceive('get_regular_price')->andReturn('10.00');
             $product->shouldReceive('get_sale_price')->andReturn('');
@@ -680,6 +691,9 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             $product->shouldReceive('get_sku')->andReturn('PRICE-SKU');
             $product->shouldReceive('get_slug')->andReturn('price-product');
             $product->shouldReceive('get_name')->andReturn('Price Product');
+            $product->shouldReceive('managing_stock')->andReturn(true);
+            $product->shouldReceive('get_stock_status')->andReturn('instock');
+            $product->shouldReceive('is_on_sale')->andReturn(false);
             $product->shouldReceive('get_stock_quantity')->andReturn(10);
             $product->shouldReceive('get_regular_price')->andReturn('29.99');
             $product->shouldReceive('get_sale_price')->andReturn('19.99');
@@ -763,6 +777,9 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             $product->shouldReceive('get_sku')->andReturn('ERROR-SKU');
             $product->shouldReceive('get_slug')->andReturn('error-product');
             $product->shouldReceive('get_name')->andReturn('Error Product');
+            $product->shouldReceive('managing_stock')->andReturn(true);
+            $product->shouldReceive('get_stock_status')->andReturn('instock');
+            $product->shouldReceive('is_on_sale')->andReturn(false);
             $product->shouldReceive('get_stock_quantity')->andReturn(10);
             $product->shouldReceive('get_regular_price')->andReturn('10.00');
             $product->shouldReceive('get_sale_price')->andReturn('');
@@ -820,6 +837,9 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
             $product->shouldReceive('get_sku')->andReturn(''); // e.g. a service/digital product
             $product->shouldReceive('get_slug')->andReturn('service-product');
             $product->shouldReceive('get_name')->andReturn('Service Product');
+            $product->shouldReceive('managing_stock')->andReturn(true);
+            $product->shouldReceive('get_stock_status')->andReturn('instock');
+            $product->shouldReceive('is_on_sale')->andReturn(false);
             $product->shouldReceive('get_stock_quantity')->andReturn(10);
             $product->shouldReceive('get_regular_price')->andReturn('10.00');
             $product->shouldReceive('get_sale_price')->andReturn('');

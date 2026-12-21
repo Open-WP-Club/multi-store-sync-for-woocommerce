@@ -434,21 +434,7 @@ class WC_Multi_Store_Sync_Engine {
                 $auto_create_missing = $settings['auto_create_missing_products'] ?? false;
 
                 if ($auto_create_missing) {
-                    // Queue a full_product sync with low priority to create the product
-                    $this->queue_full_sync_for_missing_product($product, $store_url, $sync_source);
-
-                    $this->logger->debug(sprintf(
-                        'Skipping %s sync for %s - product not found on remote store. Queued full sync with low priority.',
-                        $sync_type,
-                        $product->get_sku()
-                    ));
-
-                    return [
-                        'success' => true,
-                        'skipped' => true,
-                        'queued_full_sync' => true,
-                        'message' => 'Product not found on remote store (queued full sync to create)',
-                    ];
+                    return $this->schedule_missing_product_sync($product, $store_url, $sync_source);
                 }
 
                 // Product is known to not exist on remote store - skip silently for partial syncs
@@ -588,120 +574,8 @@ class WC_Multi_Store_Sync_Engine {
             }
         }
 
-        // Smart data handling: skip unchanged data on updates.
-        // Force/manual syncs always send everything — no skipping.
         if ($is_update && !$conflict_resolution && $sync_source !== 'manual_test' && in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
-            $skipped = [];
-
-            // Skip description/short_description if unchanged (full_product only).
-            // These are the largest text fields in the payload and change far less
-            // often than price/stock, so this is where the biggest payload win is.
-            if ($sync_type === 'full_product' && (isset($product_data['description']) || isset($product_data['short_description']))) {
-                if (!$this->extractor->have_description_changed($product, $store_url)) {
-                    unset($product_data['description'], $product_data['short_description']);
-                    $skipped[] = 'description';
-                }
-            }
-
-            // Skip attributes/default_attributes if unchanged (full_product only).
-            // Attribute option lists can be sizeable for variable products with
-            // many terms and rarely change between syncs — same rationale as
-            // the description skip above.
-            if ($sync_type === 'full_product' && (isset($product_data['attributes']) || isset($product_data['default_attributes']))) {
-                if (!$this->extractor->have_attributes_changed($product, $store_url)) {
-                    unset($product_data['attributes'], $product_data['default_attributes']);
-                    $skipped[] = 'attributes';
-                }
-            }
-
-            // Skip images if unchanged (full_product only).
-            // Never skip when:
-            //   (a) product has no images — empty array must reach remote to clear its images, or
-            //   (b) remote image count differs — restore a missing or partial gallery.
-            if ($sync_type === 'full_product' && !empty($product_data['images'])) {
-                $remote_image_count_matches = count($remote_product['images'] ?? []) === count($product_data['images']);
-                if ($remote_image_count_matches && !$this->extractor->have_images_changed($product, $store_url)) {
-                    unset($product_data['images']);
-                    $skipped[] = 'images';
-                }
-            }
-
-            // Skip categories if unchanged — but never trust the hash if the
-            // remote product's current categories share nothing with what
-            // we're about to send. A prior sync may have silently failed to
-            // create/attach the categories (see ensure_terms_exist()),
-            // leaving the remote product stuck on the store's default
-            // category while the local-only hash still reports "unchanged"
-            // forever. Mirrors the remote-state check used for images above.
-            if (isset($product_data['categories'])) {
-                $local_category_slugs = array_map(
-                    fn($cat) => strtolower($cat['slug'] ?? ''),
-                    $product_data['categories']
-                );
-                $remote_category_slugs = array_map(
-                    fn($cat) => strtolower($cat['slug'] ?? ''),
-                    is_array($remote_product['categories'] ?? null) ? $remote_product['categories'] : []
-                );
-                $remote_missing_local_categories = !empty($local_category_slugs)
-                    && !array_intersect($remote_category_slugs, $local_category_slugs);
-
-                // A renamed term (same match key, drifted label) must travel
-                // too: sending is what drives the terms_to_rename repair in
-                // ensure_terms_exist(); skipping keeps remote labels stale.
-                $categories_need_repair = $this->remote_terms_need_repair(
-                    $product_data['categories'],
-                    is_array($remote_product['categories'] ?? null) ? $remote_product['categories'] : [],
-                    $settings['category_match_by'] ?? 'slug'
-                );
-
-                if (!$remote_missing_local_categories && !$categories_need_repair && !$this->extractor->have_categories_changed($product, $store_url)) {
-                    unset($product_data['categories']);
-                    $skipped[] = 'categories';
-                }
-            }
-
-            // Skip tags if unchanged — same remote-state guard as categories
-            // above: a prior sync may have silently failed to create/attach
-            // the tags, so never trust the hash if the remote product's
-            // current tags share nothing with what we're about to send.
-            // Compare using whichever field category_match_by actually
-            // populates: format_tags() omits 'slug' entirely in 'name' match
-            // mode (to support Cyrillic tag names), while remote tags always
-            // carry both — so a hardcoded 'slug' comparison would always
-            // report "no match" and defeat the skip optimization there.
-            if (isset($product_data['tags'])) {
-                $tag_match_by = $settings['category_match_by'] ?? 'slug';
-                $local_tag_keys = array_map(
-                    fn($tag) => mb_strtolower($tag[$tag_match_by] ?? $tag['name'] ?? ''),
-                    $product_data['tags']
-                );
-                $remote_tag_keys = array_map(
-                    fn($tag) => mb_strtolower($tag[$tag_match_by] ?? $tag['name'] ?? ''),
-                    is_array($remote_product['tags'] ?? null) ? $remote_product['tags'] : []
-                );
-                $remote_missing_local_tags = !empty($local_tag_keys)
-                    && !array_intersect($remote_tag_keys, $local_tag_keys);
-
-                // Same rename-drift guard as categories above.
-                $tags_need_repair = $this->remote_terms_need_repair(
-                    $product_data['tags'],
-                    is_array($remote_product['tags'] ?? null) ? $remote_product['tags'] : [],
-                    $tag_match_by
-                );
-
-                if (!$remote_missing_local_tags && !$tags_need_repair && !$this->extractor->have_tags_changed($product, $store_url)) {
-                    unset($product_data['tags']);
-                    $skipped[] = 'tags';
-                }
-            }
-
-            if (!empty($skipped)) {
-                $this->logger->debug(sprintf(
-                    'Skipping unchanged data for %s: %s',
-                    $product->get_sku(),
-                    implode(', ', $skipped)
-                ));
-            }
+            $product_data = $this->omit_unchanged_product_fields($product, $product_data, $remote_product, $settings, $store_url, $sync_type);
         }
 
         // Filter categories if auto-create is disabled (only if categories are being sent)
@@ -729,33 +603,12 @@ class WC_Multi_Store_Sync_Engine {
         $operation_result = $this->create_or_update_remote_product($api, $product, $remote_product, $product_data, $sync_type, $sync_source);
         $api_calls++;
 
-        // Handle errors
         if (!$operation_result['success']) {
-            // Check if this is a "product not found" error and auto-create is enabled
-            $is_not_found_error = str_contains($operation_result['message'], 'Product not found on remote store');
-            $auto_create_missing = $settings['auto_create_missing_products'] ?? false;
-
-            if ($is_not_found_error && $auto_create_missing && $sync_type !== 'full_product') {
-                // Queue a full_product sync with low priority to create the product
-                $this->queue_full_sync_for_missing_product($product, $store_url, $sync_source);
-
-                $this->logger->debug(sprintf(
-                    'Product sync skipped for %s - not found on remote store. Queued full sync with low priority.',
-                    $product->get_sku()
-                ));
-
-                return [
-                    'success' => true,
-                    'skipped' => true,
-                    'queued_full_sync' => true,
-                    'message' => 'Product not found on remote store (queued full sync to create)',
-                ];
+            if ($sync_type !== 'full_product' && !empty($settings['auto_create_missing_products'])
+                && str_contains($operation_result['message'], 'Product not found on remote store')) {
+                return $this->schedule_missing_product_sync($product, $store_url, $sync_source);
             }
 
-        }
-
-        // Report every failed update, including image download errors.
-        if (!$operation_result['success']) {
             $this->logger->warning('Product sync failed: ' . $product->get_sku() . ' - ' . $operation_result['message']);
             $this->log_sync_history($product, $store_url, $sync_type, $sync_source, 'error', $operation_result['message'], null, $start_time, $start_memory, $api_calls);
 
@@ -801,14 +654,7 @@ class WC_Multi_Store_Sync_Engine {
             $api_calls += $additional_api_calls;
 
             // Confirm persistence with a separate GET after all remote writes.
-            $verification_data = array_replace(
-                array_intersect_key($operation_result['result'], array_flip(['sku', 'status', 'catalog_visibility'])),
-                $product_data
-            );
-            if ($product->is_type('variable')) {
-                // Parent prices/status are derived from variations by WooCommerce.
-                unset($verification_data['regular_price'], $verification_data['sale_price'], $verification_data['stock_status']);
-            }
+            $verification_data = $this->build_verification_data($product, $operation_result['result'], $product_data);
             $api_calls++;
             $verified_product = $this->remote_manager->verify_remote_product($api, $remote_product_id, $verification_data);
             if (is_wp_error($verified_product)) {
@@ -917,6 +763,142 @@ class WC_Multi_Store_Sync_Engine {
         ];
     }
 
+    private function build_verification_data(WC_Product $product, array $remote_result, array $product_data): array {
+        $verification_data = array_replace(
+            array_intersect_key($remote_result, array_flip(['sku', 'status', 'catalog_visibility'])),
+            $product_data
+        );
+        if ($product->is_type('variable')) {
+            // WooCommerce derives parent prices and stock status from variations.
+            unset($verification_data['regular_price'], $verification_data['sale_price'], $verification_data['stock_status']);
+        }
+
+        return $verification_data;
+    }
+
+    private function omit_unchanged_product_fields(
+        WC_Product $product,
+        array $product_data,
+        array $remote_product,
+        array $settings,
+        string $store_url,
+        string $sync_type
+    ): array {
+        $skipped = [];
+
+        // Skip description/short_description if unchanged (full_product only).
+        // These are the largest text fields in the payload and change far less
+        // often than price/stock, so this is where the biggest payload win is.
+        if ($sync_type === 'full_product' && (isset($product_data['description']) || isset($product_data['short_description']))) {
+            if (!$this->extractor->have_description_changed($product, $store_url)) {
+                unset($product_data['description'], $product_data['short_description']);
+                $skipped[] = 'description';
+            }
+        }
+
+        // Skip attributes/default_attributes if unchanged (full_product only).
+        // Attribute option lists can be sizeable for variable products with
+        // many terms and rarely change between syncs — same rationale as
+        // the description skip above.
+        if ($sync_type === 'full_product' && (isset($product_data['attributes']) || isset($product_data['default_attributes']))) {
+            if (!$this->extractor->have_attributes_changed($product, $store_url)) {
+                unset($product_data['attributes'], $product_data['default_attributes']);
+                $skipped[] = 'attributes';
+            }
+        }
+
+        // Skip images if unchanged (full_product only).
+        // Never skip when:
+        //   (a) product has no images — empty array must reach remote to clear its images, or
+        //   (b) remote image count differs — restore a missing or partial gallery.
+        if ($sync_type === 'full_product' && !empty($product_data['images'])) {
+            $remote_image_count_matches = count($remote_product['images'] ?? []) === count($product_data['images']);
+            if ($remote_image_count_matches && !$this->extractor->have_images_changed($product, $store_url)) {
+                unset($product_data['images']);
+                $skipped[] = 'images';
+            }
+        }
+
+        // Skip categories if unchanged — but never trust the hash if the
+        // remote product's current categories share nothing with what
+        // we're about to send. A prior sync may have silently failed to
+        // create/attach the categories (see ensure_terms_exist()),
+        // leaving the remote product stuck on the store's default
+        // category while the local-only hash still reports "unchanged"
+        // forever. Mirrors the remote-state check used for images above.
+        if (isset($product_data['categories'])) {
+            $local_category_slugs = array_map(
+                fn($cat) => strtolower($cat['slug'] ?? ''),
+                $product_data['categories']
+            );
+            $remote_category_slugs = array_map(
+                fn($cat) => strtolower($cat['slug'] ?? ''),
+                is_array($remote_product['categories'] ?? null) ? $remote_product['categories'] : []
+            );
+            $remote_missing_local_categories = !empty($local_category_slugs)
+                && !array_intersect($remote_category_slugs, $local_category_slugs);
+
+            // A renamed term (same match key, drifted label) must travel
+            // too: sending is what drives the terms_to_rename repair in
+            // ensure_terms_exist(); skipping keeps remote labels stale.
+            $categories_need_repair = $this->remote_terms_need_repair(
+                $product_data['categories'],
+                is_array($remote_product['categories'] ?? null) ? $remote_product['categories'] : [],
+                $settings['category_match_by'] ?? 'slug'
+            );
+
+            if (!$remote_missing_local_categories && !$categories_need_repair && !$this->extractor->have_categories_changed($product, $store_url)) {
+                unset($product_data['categories']);
+                $skipped[] = 'categories';
+            }
+        }
+
+        // Skip tags if unchanged — same remote-state guard as categories
+        // above: a prior sync may have silently failed to create/attach
+        // the tags, so never trust the hash if the remote product's
+        // current tags share nothing with what we're about to send.
+        // Compare using whichever field category_match_by actually
+        // populates: format_tags() omits 'slug' entirely in 'name' match
+        // mode (to support Cyrillic tag names), while remote tags always
+        // carry both — so a hardcoded 'slug' comparison would always
+        // report "no match" and defeat the skip optimization there.
+        if (isset($product_data['tags'])) {
+            $tag_match_by = $settings['category_match_by'] ?? 'slug';
+            $local_tag_keys = array_map(
+                fn($tag) => mb_strtolower($tag[$tag_match_by] ?? $tag['name'] ?? ''),
+                $product_data['tags']
+            );
+            $remote_tag_keys = array_map(
+                fn($tag) => mb_strtolower($tag[$tag_match_by] ?? $tag['name'] ?? ''),
+                is_array($remote_product['tags'] ?? null) ? $remote_product['tags'] : []
+            );
+            $remote_missing_local_tags = !empty($local_tag_keys)
+                && !array_intersect($remote_tag_keys, $local_tag_keys);
+
+            // Same rename-drift guard as categories above.
+            $tags_need_repair = $this->remote_terms_need_repair(
+                $product_data['tags'],
+                is_array($remote_product['tags'] ?? null) ? $remote_product['tags'] : [],
+                $tag_match_by
+            );
+
+            if (!$remote_missing_local_tags && !$tags_need_repair && !$this->extractor->have_tags_changed($product, $store_url)) {
+                unset($product_data['tags']);
+                $skipped[] = 'tags';
+            }
+        }
+
+        if (!empty($skipped)) {
+            $this->logger->debug(sprintf(
+                'Skipping unchanged data for %s: %s',
+                $product->get_sku(),
+                implode(', ', $skipped)
+            ));
+        }
+
+        return $product_data;
+    }
+
     /**
      * Fire a non-blocking cache purge request to the remote store if configured.
      *
@@ -1014,6 +996,23 @@ class WC_Multi_Store_Sync_Engine {
      */
     private function find_remote_product($api, $product, $match_by, $store_url = ''): array|\WP_Error|null {
         return $this->remote_manager->find_remote_product($api, $product, $match_by, $store_url);
+    }
+
+    private function schedule_missing_product_sync(WC_Product $product, string $store_url, string $sync_source): array {
+        if (!$this->queue_full_sync_for_missing_product($product, $store_url, $sync_source)) {
+            return [
+                'success' => false,
+                'error_code' => 'full_sync_enqueue_failed',
+                'message' => __('Could not queue a full sync to create the missing product.', 'multi-store-sync-for-woocommerce'),
+            ];
+        }
+
+        return [
+            'success' => true,
+            'skipped' => true,
+            'queued_full_sync' => true,
+            'message' => 'Product not found on remote store (queued full sync to create)',
+        ];
     }
 
     /**

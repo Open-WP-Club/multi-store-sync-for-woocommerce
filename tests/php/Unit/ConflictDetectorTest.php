@@ -1142,7 +1142,7 @@ class ConflictDetectorTest extends WC_Multi_Store_TestCase
         $wpdb->shouldReceive('prepare')
             ->andReturnUsing(fn($sql, ...$args) => $sql);
 
-        // At least one INSERT IGNORE for the legacy hash row
+        // The legacy hash copy preserves an existing snapshot
         $wpdb->shouldReceive('query')
             ->atLeast()->once()
             ->andReturn(1);

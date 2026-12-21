@@ -240,9 +240,22 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     // ── (b) not-found-on-remote early skip path ────────────────────
 
-    public function test_skips_with_queued_full_sync_when_auto_create_enabled(): void
+    public static function fullSyncEnqueueOutcomes(): array
+    {
+        return [
+            'cached miss queues full sync' => [true, true],
+            'cached miss enqueue rejected' => [true, false],
+            'live miss enqueue rejected' => [false, false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('fullSyncEnqueueOutcomes')]
+    public function test_missing_product_requires_a_queued_full_sync(bool $cachedMiss, bool $enqueueSucceeds): void
     {
         $this->mockWpdbForSyncHistory();
+        global $wpdb;
+        $wpdb->shouldReceive('get_var')->with(\Mockery::on(fn($sql) => str_contains($sql, 'GET_LOCK')))
+            ->once()->andReturn($enqueueSucceeds ? 1 : 0);
         WC_Multi_Store_Settings::clear_static_cache();
 
         Functions\when('get_option')->alias(function ($option, $default = false) {
@@ -260,9 +273,11 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         // transient cache (also read via get_transient, inside
         // WC_Multi_Store_Settings::get_settings()) must return false or our
         // 'auto_create_missing_products' override above would be ignored.
-        Functions\when('get_transient')->alias(function ($key) {
-            return str_contains($key, 'remote_product') ? WC_Multi_Store_Cache_Manager::NOT_FOUND_MARKER : false;
+        Functions\when('get_transient')->alias(function ($key) use ($cachedMiss) {
+            return $cachedMiss && str_contains($key, 'remote_product') ? WC_Multi_Store_Cache_Manager::NOT_FOUND_MARKER : false;
         });
+
+        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '[]']);
 
         $product = $this->mockPriceQuantityProduct();
 
@@ -274,10 +289,14 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             'price_quantity'
         );
 
-        $this->assertTrue($result['success'], $result['message'] ?? '');
-        $this->assertTrue($result['skipped']);
-        $this->assertTrue($result['queued_full_sync']);
-        $this->assertStringContainsString('queued full sync', $result['message']);
+        $this->assertSame($enqueueSucceeds, $result['success'], $result['message'] ?? '');
+        if ($enqueueSucceeds) {
+            $this->assertTrue($result['skipped']);
+            $this->assertTrue($result['queued_full_sync']);
+        } else {
+            $this->assertSame('full_sync_enqueue_failed', $result['error_code']);
+            $this->assertArrayNotHasKey('queued_full_sync', $result);
+        }
     }
 
     public function test_skips_silently_when_auto_create_disabled(): void
