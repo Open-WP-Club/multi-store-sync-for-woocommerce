@@ -4,8 +4,7 @@ x-wordpress: &wordpress
     db:
       condition: service_healthy
   volumes:
-    - ${WC_MSS_REPO_ROOT:?}:/var/www/html/wp-content/plugins/multi-store-sync-for-woocommerce:ro
-    - ${WC_MSS_RUNTIME_VENDOR:?}:/var/www/html/wp-content/plugins/multi-store-sync-for-woocommerce/vendor:ro
+    - ${WC_MSS_RUNTIME_PLUGIN:?}:/var/www/html/wp-content/plugins/multi-store-sync-for-woocommerce:ro
   environment: &wp-environment
     WORDPRESS_DB_HOST: db
     WORDPRESS_DB_USER: root

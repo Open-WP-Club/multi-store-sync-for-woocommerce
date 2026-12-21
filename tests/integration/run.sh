@@ -6,7 +6,7 @@ export WC_MSS_CACHE_MODE="${WC_MSS_CACHE_MODE:-none}"
 case "$WC_MSS_PHP_VERSION" in 8.3|8.4|8.5) ;; *) echo 'Supported PHP versions: 8.3, 8.4, 8.5' >&2; exit 1 ;; esac
 case "$WC_MSS_CACHE_MODE" in none|redis) ;; *) echo 'Supported cache modes: none, redis' >&2; exit 1 ;; esac
 runtime_directory=$(mktemp -d "${TMPDIR:-/tmp}/wc-mss-runtime.XXXXXX")
-export WC_MSS_RUNTIME_VENDOR="$runtime_directory/vendor"
+export WC_MSS_RUNTIME_PLUGIN="$runtime_directory/plugin"
 compose=(docker compose -p "wc-mss-test-$$" -f "$WC_MSS_REPO_ROOT/tests/integration/compose.yaml")
 if [[ "$WC_MSS_CACHE_MODE" == redis ]]; then compose+=(--profile redis); fi
 cleanup() {
@@ -18,9 +18,12 @@ cleanup() {
     exit "$result"
 }
 trap cleanup EXIT
-cp "$WC_MSS_REPO_ROOT/composer.json" "$WC_MSS_REPO_ROOT/composer.lock" "$runtime_directory/"
-cp -R "$WC_MSS_REPO_ROOT/includes" "$runtime_directory/includes"
-composer install --working-dir="$runtime_directory" --no-dev --optimize-autoloader --no-interaction --no-progress
+# Mount the staged plugin and its production vendor directory together so
+# Docker never needs to create a nested mount point in a read-only checkout.
+mkdir -m 755 "$WC_MSS_RUNTIME_PLUGIN"
+cp "$WC_MSS_REPO_ROOT"/{composer.json,composer.lock,wc-multi-store-sync.php,uninstall.php} "$WC_MSS_RUNTIME_PLUGIN/"
+cp -R "$WC_MSS_REPO_ROOT"/{admin,assets,includes,languages,tests} "$WC_MSS_RUNTIME_PLUGIN/"
+composer install --working-dir="$WC_MSS_RUNTIME_PLUGIN" --no-dev --optimize-autoloader --no-interaction --no-progress
 "${compose[@]}" up -d --wait
 "${compose[@]}" exec -T source sh -ec '
     runtime_plugin_root=wp-content/plugins/multi-store-sync-for-woocommerce
