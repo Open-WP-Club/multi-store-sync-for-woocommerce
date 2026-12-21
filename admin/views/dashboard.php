@@ -81,7 +81,7 @@ foreach ($stores as $store) {
                 </tr>
                 <?php endif; ?>
             </table>
-            <div>
+            <div class="wc-mss-section-actions">
                 <form method="post">
                     <?php wp_nonce_field('wc_mss_reschedule_actions'); ?>
                     <button type="submit" name="wc_mss_reschedule_actions" class="button button-small">

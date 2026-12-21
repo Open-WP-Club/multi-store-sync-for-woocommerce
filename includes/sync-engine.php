@@ -1492,11 +1492,12 @@ class WC_Multi_Store_Sync_Engine {
         }
 
         // Build lookup map
-        $name_map = [];
-        $slug_map = [];
+        $map = [];
         foreach ($remote_terms as $remote_term) {
-            $name_map[mb_strtolower($remote_term['name'])] = $remote_term['id'];
-            $slug_map[strtolower($remote_term['slug'])] = $remote_term['id'];
+            $key = ($match_by === 'name')
+                ? mb_strtolower($remote_term['name'])
+                : strtolower($remote_term['slug']);
+            $map[$key] = $remote_term['id'];
         }
 
         $existing_terms = [];
@@ -1510,7 +1511,6 @@ class WC_Multi_Store_Sync_Engine {
 
             // Look up in cached map
             $lookup_key = ($match_by === 'name') ? mb_strtolower($search_value) : strtolower($search_value);
-            $map = ($match_by === 'name') ? $name_map : $slug_map;
 
             if (isset($map[$lookup_key])) {
                 $existing_terms[] = ['id' => $map[$lookup_key]];

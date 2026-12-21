@@ -141,6 +141,26 @@ class EmailNotificationsTest extends WC_Multi_Store_TestCase
         $this->assertTrue(WC_Multi_Store_Email_Notifications::is_enabled());
     }
 
+    public function test_notification_handlers_read_email_settings_once(): void
+    {
+        $reads = 0;
+        Functions\when('get_option')->alias(function ($option, $default = false) use (&$reads) {
+            if ($option === 'wc_multi_store_sync_email_settings') {
+                $reads++;
+                return ['enabled' => false];
+            }
+            return $option === 'admin_email' ? 'admin@example.com' : $default;
+        });
+        $notifier = new WC_Multi_Store_Email_Notifications();
+        $notifier->send_failed_sync_notification(1, 'https://store.test', 'error');
+        $notifier->send_api_error_notification('https://store.test', 'error');
+        $notifier->send_low_stock_notification(1, 'https://store.test', 0);
+        $notifier->send_conflict_notification(1, 2, 'https://store.test', []);
+        $notifier->send_daily_summary();
+
+        $this->assertSame(5, $reads);
+    }
+
     public function test_send_failed_sync_notification_disabled(): void
     {
         // Notifications disabled by default: nothing is sent and no daily slot is claimed

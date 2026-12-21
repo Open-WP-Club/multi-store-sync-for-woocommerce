@@ -12,7 +12,7 @@
 .wrap.woocommerce:has(.wc-mss-settings-content),
 .wrap.woocommerce:has(.wc-mss-settings-content) #mainform,
 .wc-mss-settings-content {
-    background: transparent;
+    padding: 0 30px 40px;
 }
 
 .wc-mss-settings-content {

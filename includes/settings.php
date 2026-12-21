@@ -78,6 +78,10 @@ class WC_Multi_Store_Settings {
      * @return array Settings array
      */
     public static function get_settings(bool $use_cache = true): array {
+        if ($use_cache && self::$settings_cache !== null) {
+            return self::$settings_cache;
+        }
+
         $defaults = [
             'enabled' => false,
             'sync_type_default' => 'full_product',
@@ -108,17 +112,13 @@ class WC_Multi_Store_Settings {
         // a transient would cost the same DB round trip get_option() does), so
         // a second cache here would only add an invalidation path to keep in
         // sync for no real benefit.
-        if ($use_cache && self::$settings_cache !== null) {
-            return wp_parse_args(self::$settings_cache, $defaults);
-        }
-
-        $settings = get_option('wc_multi_store_sync_settings', []);
+        $settings = wp_parse_args(get_option('wc_multi_store_sync_settings', []), $defaults);
 
         if ($use_cache) {
             self::$settings_cache = $settings;
         }
 
-        return wp_parse_args($settings, $defaults);
+        return $settings;
     }
 
     /**

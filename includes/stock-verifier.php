@@ -20,9 +20,10 @@ class WC_Multi_Store_Stock_Verifier {
      * @param string $store_url Remote store URL
      * @param int|null $expected_stock Quantity sent by sync, or null to recheck against current stock.
      * @param int $pending_id Existing discrepancy to recheck without inserting another row.
+     * @param WC_Multi_Store_Product_Transformer|null $transformer Shared transformer for a recheck batch.
      * @return array Verification result
      */
-    public static function verify_product_stock(int $product_id, string $store_url, ?int $expected_stock, int $pending_id = 0): array {
+    public static function verify_product_stock(int $product_id, string $store_url, ?int $expected_stock, int $pending_id = 0, ?WC_Multi_Store_Product_Transformer $transformer = null): array {
         $started_at = current_time('mysql');
 
         $product = wc_get_product($product_id);
@@ -76,7 +77,7 @@ class WC_Multi_Store_Stock_Verifier {
             ];
         }
 
-        $transformer = new WC_Multi_Store_Product_Transformer();
+        $transformer ??= new WC_Multi_Store_Product_Transformer();
         if ($expected_stock === null) {
             $expected_stock = self::current_stock_for_store($product, $store_config, $transformer);
             if ($expected_stock === null) {
@@ -200,9 +201,10 @@ class WC_Multi_Store_Stock_Verifier {
         if (!is_array($pairs)) {
             return;
         }
+        $transformer = new WC_Multi_Store_Product_Transformer();
         foreach ($pairs as $pair) {
             $cursor = (int) $pair['pending_id'];
-            self::verify_product_stock((int) $pair['product_id'], $pair['normalized_url'], null, $cursor);
+            self::verify_product_stock((int) $pair['product_id'], $pair['normalized_url'], null, $cursor, $transformer);
         }
         $next_cursor = count($pairs) < $limit ? 0 : $cursor;
         if ($next_cursor !== $previous_cursor) {

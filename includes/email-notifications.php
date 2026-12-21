@@ -95,7 +95,7 @@ class WC_Multi_Store_Email_Notifications {
         $group = WC_Multi_Store_Action_Scheduler_Manager::ACTION_GROUP;
         $settings = self::get_settings();
 
-        if (!empty($settings['daily_summary_enabled']) && self::is_enabled()) {
+        if (!empty($settings['daily_summary_enabled']) && !empty($settings['enabled'])) {
             if (!as_next_scheduled_action($hook, [], $group)) {
                 // Parse time from settings
                 $time_parts = explode(':', $settings['daily_summary_time']);
@@ -145,7 +145,7 @@ class WC_Multi_Store_Email_Notifications {
     public function send_failed_sync_notification(int $product_id, string $store_url, string $error_message): void {
         $settings = self::get_settings();
 
-        if (!self::is_enabled() || empty($settings['failed_sync_enabled'])) {
+        if (empty($settings['enabled']) || empty($settings['failed_sync_enabled'])) {
             return;
         }
 
@@ -189,7 +189,7 @@ class WC_Multi_Store_Email_Notifications {
     public function send_api_error_notification(string $store_url, string $error_message): void {
         $settings = self::get_settings();
 
-        if (!self::is_enabled() || empty($settings['api_error_enabled'])) {
+        if (empty($settings['enabled']) || empty($settings['api_error_enabled'])) {
             return;
         }
 
@@ -225,7 +225,7 @@ class WC_Multi_Store_Email_Notifications {
     public function send_low_stock_notification(int $product_id, string $store_url, int $stock_quantity): void {
         $settings = self::get_settings();
 
-        if (!self::is_enabled() || empty($settings['low_stock_enabled'])) {
+        if (empty($settings['enabled']) || empty($settings['low_stock_enabled'])) {
             return;
         }
 
@@ -285,7 +285,7 @@ class WC_Multi_Store_Email_Notifications {
     public function send_conflict_notification(int $local_product_id, int $remote_product_id, string $store_url, array $changed_fields): void {
         $settings = self::get_settings();
 
-        if (!self::is_enabled() || empty(WC_Multi_Store_Conflict_Detector::get_settings()['notify_email'])) {
+        if (empty($settings['enabled']) || empty(WC_Multi_Store_Conflict_Detector::get_settings()['notify_email'])) {
             return;
         }
 
@@ -327,7 +327,7 @@ class WC_Multi_Store_Email_Notifications {
     public function send_daily_summary(): void {
         $settings = self::get_settings();
 
-        if (!self::is_enabled() || empty($settings['daily_summary_enabled'])) {
+        if (empty($settings['enabled']) || empty($settings['daily_summary_enabled'])) {
             return;
         }
 

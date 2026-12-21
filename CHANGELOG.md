@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.6.2
+
+- Reduce repeated settings processing, email notification settings reads, and stock allocation setup during discrepancy rechecks.
+- Build only the required category and tag lookup index during synchronization.
+- Adjust dashboard action spacing and plugin settings layout.
+
 ## 5.6.1
 
 - Recheck pending stock discrepancies in bounded daily batches and correct eligible mismatches using the primary store. Close older records after stock is verified.
