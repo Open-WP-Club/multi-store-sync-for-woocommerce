@@ -69,6 +69,9 @@ for stage in create update delete; do
 done
 wp source eval 'foreach (as_get_scheduled_actions(["group" => "wc_multi_store_sync", "status" => "failed", "per_page" => 100]) as $id => $action) { WP_CLI::log("Failed action " . $id . " " . $action->get_hook()); foreach (ActionScheduler::logger()->get_logs($id) as $log) { WP_CLI::log($log->get_message()); } }'
 wp source eval-file "$scenario" verify-jobs
+catalog=wp-content/plugins/multi-store-sync-for-woocommerce/tests/integration/catalog.php
+wp target eval-file "$catalog" target
+wp source eval-file "$catalog" source
 # Receipt persistence is a separate scenario; its stock updates deliberately do
 # not have a matching product on the target store.
 wp source eval-file wp-content/plugins/multi-store-sync-for-woocommerce/tests/integration/security.php

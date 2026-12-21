@@ -59,15 +59,6 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
         return $queue;
     }
 
-    /** Make Queue_Table::get_stats() return the given counts. */
-    private function mockQueueStats(int $pending, int $processing): void
-    {
-        global $wpdb;
-        $wpdb = \Mockery::mock('wpdb');
-        $wpdb->prefix = 'wp_';
-        $wpdb->shouldReceive('get_row')->andReturn(['pending' => $pending, 'processing' => $processing]);
-    }
-
     /** @param array<string, mixed> $scheduled wc_multi_store_sync_scheduled option (null = unset) */
     private function stubSettings(bool $enabled, ?array $scheduled = null): void
     {
@@ -107,13 +98,15 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
     {
         $this->captureSideEffects();
         $this->stubSettings(false);
-        $this->mockQueueStats(3, 1);
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->shouldNotReceive('get_row');
+        $wpdb->shouldNotReceive('get_var');
         $this->mockQueueManager()->shouldNotReceive('process_queue');
 
         (new WC_Multi_Store_Action_Scheduler_Manager())->process_queue_action();
 
         $this->assertSame([
-            'Queue processor triggered: 3 pending, 1 processing',
             'Queue processor: Sync is disabled, skipping',
         ], $this->loggedMessages());
         $this->assertSame([], $this->optionWrites, 'A disabled run must not record a last-run timestamp');
@@ -124,7 +117,6 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
     {
         $this->captureSideEffects();
         $this->stubSettings(true);
-        $this->mockQueueStats(0, 0);
         $this->mockQueueManager()
             ->shouldReceive('process_queue')
             ->once()
@@ -145,11 +137,7 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
     {
         $this->captureSideEffects();
         $this->stubSettings(true);
-        global $wpdb;
-        $wpdb = \Mockery::mock('wpdb');
-        $wpdb->prefix = 'wp_';
-        $wpdb->shouldReceive('get_row')->andThrow(new \RuntimeException('DB error'));
-        $this->mockQueueManager()->shouldNotReceive('process_queue');
+        $this->mockQueueManager()->shouldReceive('process_queue')->once()->andThrow(new \RuntimeException('DB error'));
 
         (new WC_Multi_Store_Action_Scheduler_Manager())->process_queue_action();
 
@@ -320,13 +308,13 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
         Functions\expect('as_schedule_single_action')->once()->with(
             \Mockery::type('int'),
             'wc_multi_store_sync_force_sync_batch',
-            ['page' => 2, 'examined' => 50, 'accepted' => 32],
+            ['page' => 2, 'examined' => 50, 'accepted' => 32, 'after_id' => 50],
             'wc_multi_store_sync'
         )->andReturn(42);
 
         $scheduler = new WC_Multi_Store_Action_Scheduler_Manager();
         $scheduler->process_force_sync_batch(1);
-        $scheduler->process_force_sync_batch(2, 50, 32);
+        $scheduler->process_force_sync_batch(2, 50, 32, 50);
 
         $this->assertContains('Force sync progress (batch 1): 50 products examined, 32 product-store queue requests accepted', $this->loggedMessages());
         $this->assertContains('Force sync queueing complete: 50 products examined, 32 product-store queue requests accepted', $this->loggedMessages());
@@ -342,7 +330,7 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
         Functions\expect('as_schedule_single_action')->once()->with(
             \Mockery::type('int'),
             'wc_multi_store_sync_force_sync_batch',
-            ['page' => 3, 'examined' => 100, 'accepted' => 48],
+            ['page' => 3, 'examined' => 100, 'accepted' => 48, 'after_id' => 100],
             'wc_multi_store_sync'
         )->andReturn(0);
 
@@ -490,6 +478,29 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
         $this->assertArrayHasKey('transients', $results);
         $this->assertArrayHasKey('api_usage', $results);
         $this->assertArrayHasKey('dead_letter_queue', $results);
+    }
+
+    public function test_daily_maintenance_keeps_queue_evidence_when_audit_read_fails(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->options = 'wp_options';
+        $wpdb->last_error = 'Database read failed';
+        $wpdb->shouldReceive('prepare')->andReturnUsing(static fn ($sql) => $sql);
+        $wpdb->shouldReceive('get_results')->andReturn([]);
+        $wpdb->shouldReceive('get_var')->andReturn('0');
+        $wpdb->shouldReceive('esc_like')->andReturn('');
+        $wpdb->shouldNotReceive('query')->with(\Mockery::pattern('/DELETE FROM wp_wc_mss_queue\b/'));
+        $wpdb->shouldReceive('query')->andReturn(0);
+
+        $this->captureSideEffects();
+        $results = (new WC_Multi_Store_Action_Scheduler_Manager())->daily_maintenance_action();
+
+        $this->assertArrayNotHasKey('queue', $results);
+        $this->assertArrayNotHasKey('deletion_audit', $results);
+        $this->assertArrayHasKey('history', $results);
+        $this->assertContains('Queue cleanup deferred because deletion audit reconciliation was incomplete', $this->loggedMessages());
     }
 
     public function test_daily_maintenance_handles_exception(): void

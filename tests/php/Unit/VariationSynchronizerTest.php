@@ -127,6 +127,106 @@ class VariationSynchronizerTest extends WC_Multi_Store_TestCase
         $this->assertEquals(2, $result);
     }
 
+    private function imageSyncScenario(array $imageIds): array
+    {
+        WC_Multi_Store_Settings::clear_static_cache();
+        Functions\when('get_option')->alias(static fn ($key, $default = false) =>
+            $key === 'wc_multi_store_sync_settings' ? ['image_proxy_enabled' => true] : $default
+        );
+        Functions\when('get_post_mime_type')->justReturn('image/png');
+        Functions\when('get_attached_file')->justReturn(false);
+        Functions\when('wp_get_attachment_url')->alias(static fn ($id) => "https://images.example/image-{$id}.png");
+
+        $variations = [];
+        foreach ($imageIds as $variationId => $imageId) {
+            $variation = \Mockery::mock('WC_Product_Variation');
+            $variation->shouldReceive('get_sku')->andReturn("VAR-{$variationId}");
+            $variation->shouldReceive('get_image_id')->andReturn($imageId);
+            $variations[$variationId] = $variation;
+        }
+        Functions\when('wc_get_product')->alias(static fn ($id) => $variations[$id]);
+        $extractor = \Mockery::mock('WC_Multi_Store_Product_Extractor');
+        $extractor->shouldReceive('build_variation_data')->andReturnUsing(static fn ($variation) => [
+            'sku' => $variation->get_sku(),
+            'image' => ['src' => 'https://images.example/variation.png'],
+        ]);
+        $synchronizer = new WC_Multi_Store_Variation_Synchronizer($extractor, \Mockery::mock('WC_Multi_Store_Product_Transformer'));
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('is_type')->with('variable')->andReturn(true);
+        $product->shouldReceive('get_children')->andReturn(array_keys($imageIds));
+
+        return [$synchronizer, $product];
+    }
+
+    public function test_shared_variation_images_upload_once_per_store_and_keep_each_variation(): void
+    {
+        [$synchronizer, $product] = $this->imageSyncScenario([20 => 7, 21 => 7, 22 => 8]);
+
+        foreach (['https://one.example' => 100, 'https://two.example' => 200] as $store => $parentId) {
+            $api = \Mockery::mock('WC_Multi_Store_API_Client');
+            $api->shouldReceive('get_product_variations')->once()->with($parentId)->andReturn([
+                ['id' => $parentId + 3, 'sku' => 'VAR-21'],
+            ]);
+            foreach ([7, 8] as $imageId) {
+                $api->shouldReceive('upload_image')->once()
+                    ->with(\Mockery::on(static fn ($image) => $image['filename'] === "image-{$imageId}.png"))
+                    ->andReturn(['id' => $parentId + $imageId]);
+            }
+            $api->shouldReceive('batch_product_variations')->once()->with(
+                $parentId,
+                \Mockery::on(static fn ($batch) =>
+                    array_column($batch['create'], 'sku') === ['VAR-20', 'VAR-22']
+                    && array_column(array_column($batch['create'], 'image'), 'id') === [$parentId + 7, $parentId + 8]
+                    && $batch['update'] === [['sku' => 'VAR-21', 'image' => ['id' => $parentId + 7], 'id' => $parentId + 3]]
+                )
+            )->andReturn([
+                'create' => [
+                    ['id' => $parentId + 1, 'image' => ['id' => $parentId + 7]],
+                    ['id' => $parentId + 2, 'image' => ['id' => $parentId + 8]],
+                ],
+                'update' => [['id' => $parentId + 3, 'image' => ['id' => $parentId + 7]]],
+            ]);
+
+            $this->assertSame(4, $synchronizer->sync_variations($product, $parentId, $api, $store));
+        }
+    }
+
+    public static function invalidVariationImageUploads(): array
+    {
+        return [
+            'API error' => [new WP_Error('upload_failed', 'Unavailable'), 'Variation image upload failed: Unavailable'],
+            'invalid attachment ID' => [['id' => -5], 'Variation image upload returned no attachment ID'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('invalidVariationImageUploads')]
+    public function test_variation_upload_failure_stops_the_batch_and_next_run_retries(array|WP_Error $failure, string $message): void
+    {
+        [$synchronizer, $product] = $this->imageSyncScenario([20 => 7, 21 => 7]);
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_product_variations')->twice()->with(100)->andReturn([]);
+        $api->shouldReceive('upload_image')->twice()->andReturn(
+            $failure,
+            ['id' => 107]
+        );
+        $api->shouldReceive('batch_product_variations')->once()->with(
+            100,
+            \Mockery::on(static fn ($batch) => array_column(array_column($batch['create'], 'image'), 'id') === [107, 107])
+        )->andReturn(['create' => [
+            ['id' => 201, 'image' => ['id' => 107]],
+            ['id' => 202, 'image' => ['id' => 107]],
+        ]]);
+
+        try {
+            $synchronizer->sync_variations($product, 100, $api, 'https://one.example');
+            $this->fail('A failed upload must stop the variation batch.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame($message, $error->getMessage());
+        }
+
+        $this->assertSame(3, $synchronizer->sync_variations($product, 100, $api, 'https://one.example'));
+    }
+
     // ─── sync_variations: light syncs (quantity/price_quantity/price_quantity_categories) ──────
 
     private function mockLightSyncScenario(array $localOverrides = [], array $remoteOverrides = []): array {

@@ -109,29 +109,10 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
 
         WC_Multi_Store_Logger::write(sprintf('Verifying %d products across %d stores', count($products), count($active_stores)));
 
-        // Prime post meta cache for all products at once so get_gallery_image_ids(),
-        // get_attributes(), get_stock_quantity() etc. hit WP object cache instead of
-        // making individual DB queries per product.
-        update_meta_cache('post', $products);
-
-        // Batch-prefetch remote product data ahead of the per-product loop:
-        // build a lightweight sku/slug → remote-ID index per store (one
-        // catalog stream per store — same memory profile as the ghost-scan
-        // index build further down, which already proves this is safe for
-        // large catalogs), then hydrate full product data in chunks via a
-        // single include= API call per chunk per store instead of one live
-        // call per product per store (previously up to products × stores
-        // calls in a single run). get_remote_product() transparently falls
-        // back to its original per-item live-call behavior for anything this
-        // didn't resolve (a store that failed to stream, a mid-chunk API
-        // error), so a partial prefetch failure degrades to the old
-        // (correct, just slower) behavior rather than skewing results.
-        WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::reset_batch_cache();
+        $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;
+        $fetcher::reset_batch_cache();
         $match_by = WC_Multi_Store_Settings::get_settings()['match_products_by'] ?? 'sku';
-        $remote_index = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::build_remote_index($active_stores, $match_by);
-        foreach (array_chunk($products, WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::REMOTE_BATCH_FETCH_SIZE) as $chunk) {
-            WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::prefetch_remote_batch_data($chunk, $active_stores, $remote_index, $match_by);
-        }
+        $catalog = $fetcher::scan_verification_catalog($active_stores, $match_by);
 
         $report = [
             'started_at' => current_time('mysql'),
@@ -149,30 +130,34 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
             'stores' => [],
         ];
 
-        // Verify each product
-        // Note: Cache is updated immediately when fetching remote product data (in get_remote_product)
-        // This ensures cache always has the latest data BEFORE verification comparison
-        foreach ($products as $product_id) {
-            $product_report = WC_Multi_Store_Weekly_Verification_Comparator::verify_product($product_id, $active_stores, $settings);
+        foreach (array_chunk($products, $fetcher::REMOTE_BATCH_FETCH_SIZE) as $chunk) {
+            update_meta_cache('post', $chunk);
+            try {
+                $fetcher::prefetch_remote_batch_data($chunk, $active_stores, $catalog['index'], $match_by);
+                foreach ($chunk as $product_id) {
+                    $product_report = WC_Multi_Store_Weekly_Verification_Comparator::verify_product($product_id, $active_stores, $settings);
 
-            if ($product_report) {
-                $report['products_checked']++;
+                    if ($product_report) {
+                        $report['products_checked']++;
 
-                if (!empty($product_report['discrepancies'])) {
-                    $report['discrepancies_found'] += count($product_report['discrepancies']);
-                    $report['details'][] = $product_report;
-                    WC_Multi_Store_Weekly_Verification_Comparator::tally_discrepancies_by_type($product_report['discrepancies'], $report);
+                        if (!empty($product_report['discrepancies'])) {
+                            $report['discrepancies_found'] += count($product_report['discrepancies']);
+                            $report['details'][] = $product_report;
+                            WC_Multi_Store_Weekly_Verification_Comparator::tally_discrepancies_by_type($product_report['discrepancies'], $report);
+                        }
+                    }
+
+                    // Respect batch limits to avoid timeouts
+                    if ($product_report && $report['products_checked'] % 50 === 0) {
+                        WC_Multi_Store_Logger::write(sprintf('Progress: %d/%d products verified', $report['products_checked'], count($products)));
+                    }
                 }
-            }
-
-            // Respect batch limits to avoid timeouts
-            if ($report['products_checked'] % 50 === 0) {
-                WC_Multi_Store_Logger::write(sprintf('Progress: %d/%d products verified', $report['products_checked'], count($products)));
+            } finally {
+                $fetcher::reset_batch_cache();
             }
         }
 
-        // Phase 2: reverse scan — find ghost products on each remote store
-        $ghost_results = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::scan_ghost_products($active_stores, $settings);
+        $ghost_results = $catalog['ghosts'];
         $report['ghost_products'] = count($ghost_results);
         $report['discrepancies_found'] += $report['ghost_products'];
         foreach ($ghost_results as $ghost) {
@@ -772,19 +757,28 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
             count($batch_products)
         ));
 
-        // Process each product in the batch
-        // Note: Cache is updated immediately when fetching remote product data (in get_remote_product)
-        foreach ($batch_products as $product_id) {
-            $product_report = WC_Multi_Store_Weekly_Verification_Comparator::verify_product($product_id, $active_stores, $settings);
+        $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;
+        $match_by = WC_Multi_Store_Settings::get_settings()['match_products_by'] ?? 'sku';
+        $fetcher::reset_batch_cache();
+        foreach (array_chunk($batch_products, $fetcher::REMOTE_BATCH_FETCH_SIZE) as $chunk) {
+            update_meta_cache('post', $chunk);
+            try {
+                $fetcher::prefetch_remote_batch_data($chunk, $active_stores, null, $match_by);
+                foreach ($chunk as $product_id) {
+                    $product_report = WC_Multi_Store_Weekly_Verification_Comparator::verify_product($product_id, $active_stores, $settings);
 
-            if ($product_report) {
-                $progress['processed_products']++;
+                    if ($product_report) {
+                        $progress['processed_products']++;
 
-                if (!empty($product_report['discrepancies'])) {
-                    $progress['discrepancies_found'] += count($product_report['discrepancies']);
-                    $progress['details'][] = $product_report;
-                    WC_Multi_Store_Weekly_Verification_Comparator::tally_discrepancies_by_type($product_report['discrepancies'], $progress);
+                        if (!empty($product_report['discrepancies'])) {
+                            $progress['discrepancies_found'] += count($product_report['discrepancies']);
+                            $progress['details'][] = $product_report;
+                            WC_Multi_Store_Weekly_Verification_Comparator::tally_discrepancies_by_type($product_report['discrepancies'], $progress);
+                        }
+                    }
                 }
+            } finally {
+                $fetcher::reset_batch_cache();
             }
         }
 

@@ -24,16 +24,9 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
     private static array $api_client_pool = [];
 
     /**
-     * Per-run cache populated by prefetch_remote_batch_data() ahead of the main
-     * verification loop, keyed [store_url][search_value] => remote product array
-     * or null for a confirmed miss. get_remote_product() checks this first and
-     * only falls back to a live per-item API call on a genuine cache miss (e.g.
-     * prefetch wasn't run, or a SKU was added mid-run) — so this is purely an
-     * optimization layer, never a behavior change, and existing callers/tests
-     * that invoke get_remote_product()/verify_product() directly without going
-     * through the prefetch step keep working exactly as before.
+     * Prefetched remote products and confirmed misses for the current chunk.
      *
-     * @var array<string, array<string, array|null>>
+     * @var array<string, array<int, array|null>>
      */
     private static array $batch_cache = [];
 
@@ -104,15 +97,17 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
     public static function get_remote_product(WC_Product $product, string $store_url, array $store): ?object {
         $settings = get_option('wc_multi_store_sync_settings', []);
         $match_by = $settings['match_products_by'] ?? 'sku';
-        $sku = $product->get_sku();
-        $search_value = ($match_by === 'sku') ? $sku : $product->get_slug();
-
-        // Fast path: prefetch_remote_batch_data() (called from run_verification()
-        // ahead of the main loop) may have already resolved this store+search_value
-        // via a batched include= fetch instead of one live call per product.
-        if (array_key_exists($search_value, self::$batch_cache[$store_url] ?? [])) {
-            $cached = self::$batch_cache[$store_url][$search_value];
-            return $cached === null ? null : (object) $cached;
+        $product_id = $product->get_id();
+        if (array_key_exists($product_id, self::$batch_cache[$store_url] ?? [])) {
+            $cached = self::$batch_cache[$store_url][$product_id];
+            if ($cached === null) {
+                return null;
+            }
+            $search_value = $match_by === 'sku' ? $product->get_sku() : $product->get_slug();
+            if ($search_value !== '') {
+                WC_Multi_Store_Cache_Manager::update_remote_product_after_sync($store_url, $search_value, $match_by, $cached);
+            }
+            return (object) $cached;
         }
 
         $remote_product = (new WC_Multi_Store_Remote_Product_Manager())->find_remote_product(
@@ -146,47 +141,14 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
      * @return array<string, array<string, int>> [store_url => [search_value => remote_id]]
      */
     public static function build_remote_index(array $active_stores, string $match_by): array {
-        $index = [];
+        return self::scan_catalog($active_stores, $match_by, true, false)['index'];
+    }
 
-        foreach ($active_stores as $store_url => $store) {
-            $store_index = [];
-            $api_client = self::get_api_client($store_url, $store);
-
-            $err = $api_client->stream_products(
-                ['per_page' => self::REMOTE_BATCH_FETCH_SIZE, 'status' => 'publish'],
-                function (array $page) use ($match_by, &$store_index): bool {
-                    foreach ($page as $remote) {
-                        $remote_arr = is_array($remote) ? $remote : (array) $remote;
-                        $search_value = ($match_by === 'sku') ? ($remote_arr['sku'] ?? '') : ($remote_arr['slug'] ?? '');
-
-                        if ($search_value !== '' && !empty($remote_arr['id'])) {
-                            $store_index[$search_value] = (int) $remote_arr['id'];
-                        }
-                    }
-                    return true;
-                },
-                self::REMOTE_INDEX_MAX_PAGES
-            );
-
-            if ($err instanceof WP_Error) {
-                WC_Multi_Store_Logger::write(sprintf(
-                    'Remote index build: could not fetch products from %s — %s. Falling back to per-item lookups for this store.',
-                    $store_url,
-                    $err->get_error_message()
-                ), 'warning');
-                // Deliberately omit this store from $index (rather than storing
-                // an empty array) — get_remote_product()'s cache check uses
-                // array_key_exists on the OUTER store key too, so an absent
-                // store here means the fallback live-call path is used for
-                // every product/store pair instead of every lookup wrongly
-                // resolving to "not found".
-                continue;
-            }
-
-            $index[$store_url] = $store_index;
-        }
-
-        return $index;
+    /**
+     * Collect both projections from one stream of published products per store.
+     */
+    public static function scan_verification_catalog(array $active_stores, string $match_by): array {
+        return self::scan_catalog($active_stores, $match_by, true, true);
     }
 
     /**
@@ -240,100 +202,73 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
      * one get_products() call per product per store) and populate $batch_cache
      * so get_remote_product() can serve verify_product() from memory.
      *
-     * Products whose search value isn't in $remote_index at all are
-     * conclusively "not on this store" — cached as a confirmed miss (null)
-     * without spending an API call to find that out, which is a bonus win
-     * beyond just batching (the old per-item path always did a live call
-     * even for products it was always going to report as missing).
-     *
-     * @param array  $product_ids   Local product IDs (should be ≤ REMOTE_BATCH_FETCH_SIZE per call)
-     * @param array  $active_stores Active store configurations keyed by URL
-     * @param array  $remote_index  Output of build_remote_index()
-     * @param string $match_by      'sku' or 'slug'
+     * A null index uses saved remote IDs only and leaves other products for
+     * live lookup. This is used by async batches without scanning the catalog.
      */
-    public static function prefetch_remote_batch_data(array $product_ids, array $active_stores, array $remote_index, string $match_by): void {
-        $search_values = self::load_search_values_for_products($product_ids, $match_by);
+    public static function prefetch_remote_batch_data(array $product_ids, array $active_stores, ?array $remote_index, string $match_by): void {
+        if ($active_stores === []) {
+            return;
+        }
 
+        $search_values = $remote_index === null ? [] : self::load_search_values_for_products($product_ids, $match_by);
         foreach ($active_stores as $store_url => $store) {
-            if (!isset($remote_index[$store_url])) {
-                // build_remote_index() couldn't stream this store — leave it
-                // out of $batch_cache entirely so get_remote_product() falls
-                // back to its original live-call path for every product here.
-                continue;
-            }
+            $store_index = $remote_index[$store_url] ?? null;
+            $remote_ids = [];
+            $stored_ids = [];
 
-            $store_index = $remote_index[$store_url];
-            $remote_ids_to_fetch = [];
-            $remote_id_for_search_value = [];
-            $has_stored_id = [];
-
-            foreach ($search_values as $product_id => $search_value) {
-                if ($search_value === '' || array_key_exists($search_value, self::$batch_cache[$store_url] ?? [])) {
+            foreach ($product_ids as $product_id) {
+                if (array_key_exists($product_id, self::$batch_cache[$store_url] ?? [])) {
                     continue;
                 }
 
+                $search_value = $search_values[$product_id] ?? '';
                 $stored_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $product_id, $store_url);
                 $remote_id = $stored_id ?? $store_index[$search_value] ?? null;
                 if ($remote_id === null) {
-                    self::$batch_cache[$store_url][$search_value] = null;
+                    if ($store_index !== null && $search_value !== '') {
+                        self::$batch_cache[$store_url][$product_id] = null;
+                    }
                     continue;
                 }
 
-                $remote_ids_to_fetch[] = $remote_id;
-                $remote_id_for_search_value[$search_value] = $remote_id;
-                $has_stored_id[$search_value] = $stored_id !== null;
+                $remote_ids[$product_id] = $remote_id;
+                $stored_ids[$product_id] = $stored_id !== null;
             }
 
-            if (empty($remote_ids_to_fetch)) {
+            if ($remote_ids === []) {
                 continue;
             }
 
-            $api_client = self::get_api_client($store_url, $store);
-            $response = $api_client->get_products('', $match_by, [
-                'include' => implode(',', array_unique($remote_ids_to_fetch)),
+            $response = self::get_api_client($store_url, $store)->get_products('', $match_by, [
+                'include' => implode(',', array_unique($remote_ids)),
                 'per_page' => self::REMOTE_BATCH_FETCH_SIZE,
             ]);
 
             if (is_wp_error($response)) {
                 WC_Multi_Store_Logger::write(sprintf(
-                    'Batch prefetch: could not fetch products from %s — %s. Falling back to per-item lookups for this chunk.',
+                    'Batch prefetch failed for %s: %s. Falling back to live lookups.',
                     $store_url,
                     $response->get_error_message()
                 ), 'warning');
-                // Don't cache anything for these search values — leaves them
-                // as genuine cache misses, so get_remote_product() falls back
-                // to a live per-item call for this chunk/store only.
                 continue;
             }
 
             $by_id = [];
-            foreach ((array) $response as $remote) {
-                $remote_arr = is_array($remote) ? $remote : (array) $remote;
-                if (!empty($remote_arr['id'])) {
-                    $by_id[(int) $remote_arr['id']] = $remote_arr;
+            foreach ($response as $remote) {
+                $id = filter_var($remote['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($id !== false) {
+                    $by_id[$id] = $remote;
                 }
             }
 
-            foreach ($remote_id_for_search_value as $search_value => $remote_id) {
-                if (array_key_exists($search_value, self::$batch_cache[$store_url] ?? [])) {
-                    continue;
-                }
-
+            foreach ($remote_ids as $product_id => $remote_id) {
                 $product_data = $by_id[$remote_id] ?? null;
-                // Confirm a missing stored ID with the live lookup before
-                // treating it as deleted or trying the current SKU/slug.
-                if ($product_data === null && $has_stored_id[$search_value]) {
+                // Confirm a missing stored ID with the live lookup.
+                if ($product_data === null && $stored_ids[$product_id]) {
                     continue;
                 }
 
-                // Cached under the product's CURRENT search value (not the
-                // drifted remote one, if this was a stored-ID resolution) —
-                // that's what get_remote_product() looks up by.
-                self::$batch_cache[$store_url][$search_value] = $product_data;
-
-                if ($product_data !== null) {
-                    WC_Multi_Store_Cache_Manager::update_remote_product_after_sync($store_url, $search_value, $match_by, $product_data);
-                }
+                self::$batch_cache[$store_url][$product_id] = $product_data;
             }
         }
     }
@@ -531,79 +466,70 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
         $sync_settings = WC_Multi_Store_Settings::get_settings();
         $match_by = $sync_settings['match_products_by'] ?? 'sku';
 
-        // Pre-load entire local lookup set once — not once per store.
-        $local_set = ($match_by === 'sku')
-            ? self::load_local_sku_set()
-            : self::load_local_slug_set();
+        return self::scan_catalog($active_stores, $match_by, false, true)['ghosts'];
+    }
 
-        $memory_start = function_exists('memory_get_peak_usage') ? memory_get_peak_usage(true) : 0;
-
+    private static function scan_catalog(array $active_stores, string $match_by, bool $include_index, bool $include_ghosts): array {
+        $local_set = $include_ghosts
+            ? ($match_by === 'sku' ? self::load_local_sku_set() : self::load_local_slug_set())
+            : [];
+        $index = [];
         $ghosts = [];
         $truncated = false;
 
         foreach ($active_stores as $store_url => $store) {
-            if ($truncated) {
-                break;
-            }
-
+            $store_index = [];
             $store_name = parse_url($store_url, PHP_URL_HOST);
-            $api_client = self::get_api_client($store_url, $store);
-
-            $err = $api_client->stream_products(
-                ['per_page' => 100, 'status' => 'publish'],
-                function (array $page) use ($store_url, $store_name, $match_by, $local_set, &$ghosts, &$truncated): bool {
-                    foreach ($page as $remote) {
-                        $remote_arr = is_array($remote) ? $remote : (array) $remote;
-
-                        $remote_sku = $remote_arr['sku'] ?? '';
-                        $remote_slug = $remote_arr['slug'] ?? '';
-                        $search_value = ($match_by === 'sku') ? $remote_sku : $remote_slug;
-
-                        if ($search_value === '' || isset($local_set[$search_value])) {
+            $page_number = 0;
+            $error = self::get_api_client($store_url, $store)->stream_products(
+                ['per_page' => self::REMOTE_BATCH_FETCH_SIZE, 'status' => 'publish', '_fields' => 'id,sku,slug,name'],
+                function (array $page) use ($store_url, $store_name, $match_by, $local_set, $include_index, $include_ghosts, &$page_number, &$store_index, &$ghosts, &$truncated): bool {
+                    $page_number++;
+                    foreach ($page as $product) {
+                        $remote = (array) $product;
+                        $search_value = $remote[$match_by === 'sku' ? 'sku' : 'slug'] ?? '';
+                        if ($search_value === '') {
                             continue;
                         }
 
-                        $ghosts[] = [
-                            'store_url' => $store_url,
-                            'store_name' => $store_name,
-                            'remote_id' => $remote_arr['id'] ?? null,
-                            'remote_sku' => $remote_sku,
-                            'remote_name' => $remote_arr['name'] ?? '',
-                        ];
+                        if ($include_index && !empty($remote['id'])) {
+                            $store_index[$search_value] = (int) $remote['id'];
+                        }
 
-                        if (count($ghosts) >= self::GHOST_SCAN_MAX_RESULTS) {
-                            $truncated = true;
-                            return false; // signal paginate_each to stop
+                        if ($include_ghosts && !$truncated && $page_number <= self::GHOST_SCAN_MAX_PAGES && !isset($local_set[$search_value])) {
+                            $ghosts[] = [
+                                'store_url' => $store_url,
+                                'store_name' => $store_name,
+                                'remote_id' => $remote['id'] ?? null,
+                                'remote_sku' => $remote['sku'] ?? '',
+                                'remote_name' => $remote['name'] ?? '',
+                            ];
+                            $truncated = count($ghosts) >= self::GHOST_SCAN_MAX_RESULTS;
+                            if ($truncated && !$include_index) {
+                                return false;
+                            }
                         }
                     }
                     return true;
                 },
-                self::GHOST_SCAN_MAX_PAGES
+                $include_index ? self::REMOTE_INDEX_MAX_PAGES : self::GHOST_SCAN_MAX_PAGES
             );
 
-            if ($err instanceof WP_Error) {
-                WC_Multi_Store_Logger::write(sprintf(
-                    'Ghost scan: could not fetch products from %s — %s',
-                    $store_url,
-                    $err->get_error_message()
-                ), 'warning');
-                continue;
+            if (is_wp_error($error)) {
+                WC_Multi_Store_Logger::write(sprintf('Remote catalog scan failed for %s: %s', $store_url, $error->get_error_message()), 'warning');
+            } elseif ($include_index) {
+                $index[$store_url] = $store_index;
+            }
+
+            if (!$include_index && count($ghosts) >= self::GHOST_SCAN_MAX_RESULTS) {
+                break;
             }
         }
 
-        $memory_end = function_exists('memory_get_peak_usage') ? memory_get_peak_usage(true) : 0;
-
-        if (!empty($ghosts) || $truncated) {
-            WC_Multi_Store_Logger::write(sprintf(
-                'Ghost product scan: %d ghost(s) found across %d store(s)%s | local index size: %d | peak memory: %.1f MB',
-                count($ghosts),
-                count($active_stores),
-                $truncated ? sprintf(' (TRUNCATED at %d cap)', self::GHOST_SCAN_MAX_RESULTS) : '',
-                count($local_set),
-                max($memory_start, $memory_end) / 1024 / 1024
-            ));
+        if ($truncated) {
+            WC_Multi_Store_Logger::write(sprintf('Ghost product scan truncated at %d results', self::GHOST_SCAN_MAX_RESULTS), 'warning');
         }
 
-        return $ghosts;
+        return ['index' => $index, 'ghosts' => $ghosts];
     }
 }

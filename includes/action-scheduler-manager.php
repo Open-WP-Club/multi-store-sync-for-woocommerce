@@ -61,7 +61,7 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         add_action(self::ACTION_HOOK_QUEUE, $this->process_queue_action(...));
         add_action(self::ACTION_HOOK_SCHEDULED_SYNC, $this->scheduled_sync_action(...));
         add_action(self::ACTION_HOOK_DEBOUNCED_ORDER, $this->process_debounced_order_action(...), 10, 1);
-        add_action(self::ACTION_HOOK_FORCE_SYNC_BATCH, $this->process_force_sync_batch(...), 10, 3);
+        add_action(self::ACTION_HOOK_FORCE_SYNC_BATCH, $this->process_force_sync_batch(...), 10, 4);
         add_action(self::ACTION_HOOK_MAINTENANCE, $this->daily_maintenance_action(...));
 
         // Schedule recurring actions after Action Scheduler is loaded
@@ -101,18 +101,23 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         return true;
     }
 
-    public static function schedule_force_sync_batch(int $page, int $examined = 0, int $accepted = 0): bool {
+    public static function schedule_force_sync_batch(int $page, int $examined = 0, int $accepted = 0, ?int $after_id = null): bool {
+        $args = ['page' => $page, 'examined' => $examined, 'accepted' => $accepted];
+        if ($after_id !== null) {
+            $args['after_id'] = $after_id;
+        }
+
         return as_schedule_single_action(
             time(),
             self::ACTION_HOOK_FORCE_SYNC_BATCH,
-            ['page' => $page, 'examined' => $examined, 'accepted' => $accepted],
+            $args,
             self::ACTION_GROUP
         ) > 0;
     }
 
-    public function process_force_sync_batch(int $page = 1, int $examined = 0, int $accepted = 0): void {
+    public function process_force_sync_batch(int $page = 1, int $examined = 0, int $accepted = 0, ?int $after_id = null): void {
         try {
-            WC_Multi_Store_Settings_Integration::process_force_sync_batch($page, $examined, $accepted);
+            WC_Multi_Store_Settings_Integration::process_force_sync_batch($page, $examined, $accepted, $after_id);
         } catch (\Throwable $e) {
             WC_Multi_Store_Logger::write(sprintf(
                 'Force sync batch failed for page %d: %s in %s:%d',
@@ -229,10 +234,15 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         try {
             WC_Multi_Store_Logger::write('Starting daily maintenance');
 
+            $audit_reconciled = WC_Multi_Store_Deletion_Audit::reconcile_pending_outcomes();
             // 1. Clean up old queue items (completed/failed > 7 days)
             if (class_exists('WC_Multi_Store_Queue_Table')) {
-                $queue_cleaned = WC_Multi_Store_Queue_Table::cleanup(7);
-                $results['queue'] = $queue_cleaned;
+                // Keep the terminal evidence if the audit recovery could not finish.
+                if ($audit_reconciled) {
+                    $results['queue'] = WC_Multi_Store_Queue_Table::cleanup(7);
+                } else {
+                    WC_Multi_Store_Logger::write('Queue cleanup deferred because deletion audit reconciliation was incomplete', 'warning');
+                }
             }
 
             // 2. Clean up old sync history (> 30 days)
@@ -260,7 +270,7 @@ class WC_Multi_Store_Action_Scheduler_Manager {
             }
 
             // 6. Clean up old deletion audit logs (> 90 days)
-            if (class_exists('WC_Multi_Store_Deletion_Audit')) {
+            if ($audit_reconciled && class_exists('WC_Multi_Store_Deletion_Audit')) {
                 $audit_cleaned = WC_Multi_Store_Deletion_Audit::cleanup_old_logs(90);
                 $results['deletion_audit'] = $audit_cleaned;
             }
@@ -519,16 +529,6 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         }
 
         try {
-            // Log queue stats for debugging
-            $stats = WC_Multi_Store_Queue_Table::get_stats();
-            if ($stats['pending'] > 0) {
-                WC_Multi_Store_Logger::write(sprintf(
-                    'Queue processor triggered: %d pending, %d processing',
-                    $stats['pending'],
-                    $stats['processing']
-                ));
-            }
-
             // Check if sync is enabled (main settings)
             $settings = WC_Multi_Store_Settings::get_settings();
             $enabled = $settings['enabled'] ?? false;

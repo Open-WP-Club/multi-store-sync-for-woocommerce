@@ -33,7 +33,7 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
     private int $lockResult = 1;
     private int $clockOffset = 0;
     private int $releaseCount = 0;
-    private bool $statsThrows = false;
+    private bool $pendingCountThrows = false;
     private bool $selectFails = false;
     /** @var callable|null */
     private $beforeClaim = null;
@@ -58,7 +58,7 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         $this->lockResult = 1;
         $this->clockOffset = 0;
         $this->releaseCount = 0;
-        $this->statsThrows = false;
+        $this->pendingCountThrows = false;
         $this->selectFails = false;
         $this->beforeClaim = null;
         $this->actions = [];
@@ -173,24 +173,17 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
             if (preg_match('/SELECT attempts FROM wp_wc_mss_queue WHERE id = (\d+)/', $sql, $m)) {
                 return $this->rows[(int) $m[1]]['attempts'] ?? null;
             }
+            if (str_contains($sql, "SELECT COUNT(*) FROM wp_wc_mss_queue WHERE status = 'pending'")) {
+                if ($this->pendingCountThrows) {
+                    throw new \RuntimeException('pending count down');
+                }
+                return count(array_filter($this->statuses(), static fn ($status) => $status === 'pending'));
+            }
             return 0;
         });
 
         $db->shouldReceive('get_row')->andReturnUsing(function (string $sql) {
             $this->log[] = $sql;
-            if (str_contains($sql, 'SUM(CASE')) {
-                if ($this->statsThrows) {
-                    throw new \RuntimeException('stats down');
-                }
-                $counts = array_count_values($this->statuses());
-                return [
-                    'pending' => (string) ($counts['pending'] ?? 0),
-                    'processing' => (string) ($counts['processing'] ?? 0),
-                    'completed' => (string) ($counts['completed'] ?? 0),
-                    'failed' => (string) ($counts['failed'] ?? 0),
-                    'total' => (string) count($this->rows),
-                ];
-            }
             if (preg_match('/FROM wp_wc_mss_queue WHERE id = (\d+)/', $sql, $m)) {
                 return $this->rows[(int) $m[1]] ?? null;
             }
@@ -563,17 +556,32 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         $this->assertSame(1, $this->releaseCount, 'Lock must be released exactly once.');
     }
 
-    public function test_lock_is_released_when_post_loop_stats_query_throws(): void
+    public function test_worker_counts_pending_items_without_aggregating_queue_history(): void
+    {
+        $this->seed(1);
+        $this->seed(2, ['scheduled_at' => '2099-01-01 00:00:00']);
+        $this->seed(3, ['status' => 'completed']);
+        $this->engine->shouldReceive('sync_product_to_store')->once()->andReturn(['success' => true]);
+
+        $result = WC_MSS()->queue_manager->process_queue(10);
+
+        $this->assertSame(1, $result['remaining']);
+        $this->assertCount(1, array_filter($this->log, static fn ($sql) => str_contains($sql, 'SET status = IF(')));
+        $this->assertCount(1, array_filter($this->log, static fn ($sql) => str_contains($sql, "SELECT COUNT(*) FROM wp_wc_mss_queue WHERE status = 'pending'")));
+        $this->assertStringNotContainsString('SUM(CASE', implode("\n", $this->log));
+    }
+
+    public function test_lock_is_released_when_pending_count_query_throws(): void
     {
         $this->seed(1);
         $this->engineAlwaysReturns(['success' => true]);
-        $this->statsThrows = true;
+        $this->pendingCountThrows = true;
 
         try {
             WC_MSS()->queue_manager->process_queue(10);
-            $this->fail('Expected the stats failure to propagate');
+            $this->fail('Expected the pending count failure to propagate');
         } catch (\RuntimeException $e) {
-            $this->assertSame('stats down', $e->getMessage());
+            $this->assertSame('pending count down', $e->getMessage());
         }
 
         $this->assertSame(1, $this->releaseCount, 'finally{} must release the advisory lock.');
@@ -633,7 +641,7 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         $this->assertSame('processing', $this->rows[1]['status']);
     }
 
-    public function test_stuck_reset_runs_with_five_and_ten_minute_thresholds_before_selecting(): void
+    public function test_stuck_reset_runs_once_with_five_minute_threshold_before_selecting(): void
     {
         $this->seed(1, ['status' => 'processing', 'started_at' => date('Y-m-d H:i:s', time() - 7 * 60)]);
         $this->engineAlwaysReturns(['success' => true], 1);
@@ -641,11 +649,9 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         WC_MSS()->queue_manager->process_queue(10);
 
         $resets = array_values(array_filter($this->log, static fn(string $s): bool => str_contains($s, "started_at = NULL")));
-        $this->assertCount(2, $resets);
+        $this->assertCount(1, $resets);
         preg_match("/started_at < '([^']+)'/", $resets[0], $a);
-        preg_match("/started_at < '([^']+)'/", $resets[1], $b);
         $this->assertEqualsWithDelta(300, time() - strtotime($a[1]), 5);
-        $this->assertEqualsWithDelta(600, time() - strtotime($b[1]), 5);
 
         $firstSelect = array_search(true, array_map(static fn(string $s): bool => str_contains($s, 'ORDER BY priority'), $this->log), true);
         $lastReset = array_keys(array_filter($this->log, static fn(string $s): bool => str_contains($s, 'started_at = NULL')));

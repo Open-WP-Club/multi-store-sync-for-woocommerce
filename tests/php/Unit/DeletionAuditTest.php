@@ -33,6 +33,72 @@ class DeletionAuditTest extends WC_Multi_Store_TestCase
         $this->assertTrue(class_exists('WC_Multi_Store_Deletion_Audit'));
     }
 
+    public function test_reconciliation_restores_terminal_outcome_and_waits_for_newer_retry(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('prepare')->andReturnUsing(static fn ($sql) => $sql);
+        $firstStore = 'https://first.example';
+        $secondStore = 'https://second.example';
+        $audit = [
+            'id' => 8,
+            'product_id' => 42,
+            'stores_affected' => wp_json_encode([$firstStore, $secondStore]),
+            'product_data_after' => wp_json_encode(['stores' => []]),
+        ];
+        $item = static fn ($store, $status, $auditId = 8): array => [
+            'store_url' => $store,
+            'status' => $status,
+            'last_error' => null,
+            'extra_data' => wp_json_encode(['audit_id' => $auditId]),
+        ];
+        $wpdb->shouldReceive('get_results')->with(\Mockery::pattern("/WHERE status = 'pending' AND id/"), ARRAY_A)
+            ->twice()->andReturnUsing(function () use (&$audit) {
+                return [$audit];
+            });
+        $wpdb->shouldReceive('get_results')->with(\Mockery::pattern('/ORDER BY id DESC/'), ARRAY_A)
+            ->twice()->andReturn(
+                [$item($secondStore, 'pending'), $item($secondStore, 'failed'), $item($firstStore, 'completed', 9), $item($firstStore, 'completed')],
+                [$item($secondStore, 'completed'), $item($firstStore, 'completed')]
+            );
+        $wpdb->shouldReceive('get_row')->twice()->andReturnUsing(function () use (&$audit) {
+            return $audit;
+        });
+        $writes = [];
+        $wpdb->shouldReceive('update')->twice()->andReturnUsing(function ($table, $data, $where) use (&$audit, &$writes) {
+            $this->assertSame($audit['product_data_after'], $where['product_data_after']);
+            $audit['product_data_after'] = $data['product_data_after'];
+            $writes[] = $data;
+            return 1;
+        });
+
+        $this->assertTrue(WC_Multi_Store_Deletion_Audit::reconcile_pending_outcomes());
+        $this->assertSame('pending', $writes[0]['status']);
+        $this->assertSame([$firstStore => ['status' => 'completed']], json_decode($audit['product_data_after'], true)['stores']);
+
+        $this->assertTrue(WC_Multi_Store_Deletion_Audit::reconcile_pending_outcomes());
+        $this->assertSame('completed', $writes[1]['status']);
+        $this->assertSame(['status' => 'completed'], json_decode($audit['product_data_after'], true)['stores'][$secondStore]);
+    }
+
+    public function test_reconciliation_does_not_replace_outcome_recorded_by_worker(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('prepare')->andReturnUsing(static fn ($sql) => $sql);
+        $wpdb->shouldReceive('get_row')->once()->andReturn([
+            'stores_affected' => '["https://store.example"]',
+            'product_data_after' => '{"stores":{"https://store.example":{"status":"completed"}}}',
+        ]);
+        $wpdb->shouldNotReceive('update');
+
+        $this->assertTrue(WC_Multi_Store_Deletion_Audit::record_store_outcome(
+            8, 'https://store.example', 'failed', 'Older failure', only_missing: true
+        ));
+    }
+
     public function test_log_deletion_product_not_found(): void
     {
         Functions\when('wc_get_product')->justReturn(false);

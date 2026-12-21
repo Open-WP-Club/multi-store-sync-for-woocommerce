@@ -470,6 +470,15 @@ class WC_Multi_Store_Queue_Table {
         ];
     }
 
+    /** Count pending items, including tasks scheduled for a future run. */
+    public static function count_pending(): int {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name comes from the fixed plugin table name and the WordPress prefix.
+        return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table_name} WHERE status = 'pending'");
+    }
+
     /**
      * Get recent queue items for display
      *

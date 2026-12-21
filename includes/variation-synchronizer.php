@@ -87,6 +87,8 @@ class WC_Multi_Store_Variation_Synchronizer {
 
         // Build a set of local variation SKUs for orphan detection
         $local_variation_skus = [];
+        // Attachment IDs are specific to this destination and this sync.
+        $uploaded_images = [];
 
         foreach ($variation_ids as $variation_id) {
             $variation = wc_get_product($variation_id);
@@ -106,21 +108,25 @@ class WC_Multi_Store_Variation_Synchronizer {
             // Upload variation image via API if enabled (bypasses CDN/firewall)
             if (!empty($variation_data['image']['src']) && WC_Multi_Store_Image_Proxy::is_enabled()) {
                 $image_id = $variation->get_image_id();
-                $image_payload = $image_id ? WC_Multi_Store_Image_Proxy::get_image_data($image_id) : null;
-                if (!$image_payload) {
-                    // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
-                    throw new \RuntimeException(sprintf('Could not read variation image %d', $image_id));
+                if (!isset($uploaded_images[$image_id])) {
+                    $image_payload = $image_id ? WC_Multi_Store_Image_Proxy::get_image_data($image_id) : null;
+                    if (!$image_payload) {
+                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The sync handler catches and escapes this message.
+                        throw new \RuntimeException(sprintf('Could not read variation image %d', $image_id));
+                    }
+                    $upload_result = $api->upload_image($image_payload);
+                    $api_calls++;
+                    if (is_wp_error($upload_result)) {
+                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The sync handler catches and escapes this message.
+                        throw new \RuntimeException('Variation image upload failed: ' . $upload_result->get_error_message());
+                    }
+                    $remote_image_id = filter_var($upload_result['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                    if ($remote_image_id === false) {
+                        throw new \RuntimeException('Variation image upload returned no attachment ID');
+                    }
+                    $uploaded_images[$image_id] = $remote_image_id;
                 }
-                $upload_result = $api->upload_image($image_payload);
-                $api_calls++;
-                if (is_wp_error($upload_result)) {
-                    // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
-                    throw new \RuntimeException('Variation image upload failed: ' . $upload_result->get_error_message());
-                }
-                if (empty($upload_result['id'])) {
-                    throw new \RuntimeException('Variation image upload returned no attachment ID');
-                }
-                $variation_data['image'] = ['id' => $upload_result['id']];
+                $variation_data['image'] = ['id' => $uploaded_images[$image_id]];
             }
 
             // Apply per-store pricing rules if configured

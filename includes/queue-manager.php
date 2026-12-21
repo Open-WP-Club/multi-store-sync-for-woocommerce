@@ -796,9 +796,6 @@ class WC_Multi_Store_Queue_Manager {
         // Use a shorter timeout (5 min) to be more aggressive about recovery.
         WC_Multi_Store_Queue_Table::reset_stuck_items(5);
 
-        // Secondary reset for items stuck longer (10 min threshold)
-        WC_Multi_Store_Queue_Table::reset_stuck_items(10);
-
         // Get batch size from time manager if not specified
         if ($batch_size === 0) {
             $batch_size = WC_Multi_Store_Time_Manager::get_batch_size();
@@ -1001,14 +998,14 @@ class WC_Multi_Store_Queue_Manager {
         }
 
         // Get remaining count
-        $stats = WC_Multi_Store_Queue_Table::get_stats();
+        $remaining = WC_Multi_Store_Queue_Table::count_pending();
 
         WC_Multi_Store_Logger::write(sprintf(
             'Queue processor finished: %d processed, %d success, %d errors, %d pending',
             $processed,
             $success_count,
             $error_count,
-            $stats['pending']
+            $remaining
         ));
 
         return [
@@ -1016,7 +1013,7 @@ class WC_Multi_Store_Queue_Manager {
             'processed' => $processed,
             'success' => $success_count,
             'errors' => $error_count,
-            'remaining' => $stats['pending'],
+            'remaining' => $remaining,
             'time_period' => $time_period,
         ];
     }

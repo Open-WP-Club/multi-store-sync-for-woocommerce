@@ -1291,7 +1291,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
      * Process force sync batch (called by Action Scheduler)
      * Processes 50 products per batch to reduce Action Scheduler overhead
      */
-    public static function process_force_sync_batch(int $page = 1, int $examined = 0, int $accepted = 0): void {
+    public static function process_force_sync_batch(int $page = 1, int $examined = 0, int $accepted = 0, ?int $after_id = null): void {
         $batch_size = 50; // Process 50 products per Action Scheduler action
 
         $args = [
@@ -1307,7 +1307,28 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             'update_post_term_cache' => false,
         ];
 
-        $query = new WP_Query($args);
+        if ($after_id === null) {
+            // Already scheduled actions can still carry only a page number.
+            $query = new WP_Query($args);
+        } else {
+            unset($args['paged']);
+            $args['wc_mss_force_sync_after_id'] = $after_id;
+            $after_cursor = static function (string $where, WP_Query $query) use ($after_id): string {
+                if ($query->get('wc_mss_force_sync_after_id') !== $after_id) {
+                    return $where;
+                }
+
+                global $wpdb;
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name comes from WordPress.
+                return $where . $wpdb->prepare(" AND {$wpdb->posts}.ID > %d", $after_id);
+            };
+            add_filter('posts_where', $after_cursor, 10, 2);
+            try {
+                $query = new WP_Query($args);
+            } finally {
+                remove_filter('posts_where', $after_cursor, 10);
+            }
+        }
         $product_ids = $query->posts;
 
         $batch_count = count($product_ids);
@@ -1318,7 +1339,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         }
 
         if ($batch_count === $batch_size) {
-            if (!WC_Multi_Store_Action_Scheduler_Manager::schedule_force_sync_batch($page + 1, $examined, $accepted)) {
+            if (!WC_Multi_Store_Action_Scheduler_Manager::schedule_force_sync_batch($page + 1, $examined, $accepted, (int) max($product_ids))) {
                 $message = sprintf(
                     'Could not schedule page %d after examining %d products and accepting %d queue requests.',
                     $page + 1,

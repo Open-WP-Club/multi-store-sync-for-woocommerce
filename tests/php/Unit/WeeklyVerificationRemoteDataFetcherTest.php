@@ -347,6 +347,69 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $this->assertSame(['SKU-A' => 10, 'SKU-B' => 20], $index['https://store1.com']);
     }
 
+    public function test_verification_catalog_collects_both_projections_in_one_stream(): void
+    {
+        $this->mockLocalSkuLookup(['LOCAL']);
+        $requests = 0;
+        $this->installFakeApiClient('https://store1.com', function (array $params, callable $visit) use (&$requests) {
+            $requests++;
+            $this->assertSame('id,sku,slug,name', $params['_fields']);
+            $visit([
+                ['id' => 10, 'sku' => 'LOCAL'],
+                ['id' => 20, 'sku' => 'REMOTE-ONLY', 'name' => 'Remote product'],
+            ]);
+            return null;
+        });
+
+        $catalog = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::scan_verification_catalog(
+            ['https://store1.com' => []], 'sku'
+        );
+
+        $this->assertSame(1, $requests);
+        $this->assertSame(['LOCAL' => 10, 'REMOTE-ONLY' => 20], $catalog['index']['https://store1.com']);
+        $this->assertSame(['REMOTE-ONLY'], array_column($catalog['ghosts'], 'remote_sku'));
+    }
+
+    public function test_async_prefetch_leaves_unresolved_ids_for_live_lookup(): void
+    {
+        Functions\when('get_post_meta')->alias(fn ($id) => [1 => '100', 2 => '200'][$id] ?? '');
+        $requests = 0;
+        $this->installFakeApiClientWithBatchFetch(
+            'https://store1.com',
+            fn () => throw new RuntimeException('An async batch must not stream the catalog'),
+            function ($search, $match_by, $params) use (&$requests) {
+                $requests++;
+                $this->assertSame('100,200', $params['include']);
+                return [['id' => 100, 'sku' => 'OLD-SKU']];
+            }
+        );
+
+        $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;
+        $fetcher::prefetch_remote_batch_data([1, 2, 3], ['https://store1.com' => []], null, 'sku');
+
+        $cache = (new ReflectionProperty($fetcher, 'batch_cache'))->getValue(null);
+        $this->assertSame(1, $requests);
+        $this->assertSame([1 => ['id' => 100, 'sku' => 'OLD-SKU']], $cache['https://store1.com']);
+    }
+
+    public function test_async_prefetch_api_error_falls_back_to_saved_id(): void
+    {
+        Functions\when('get_post_meta')->justReturn('100');
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_products')->once()->andReturn(new WP_Error('timeout', 'Unavailable'));
+        $api->shouldReceive('get_product')->once()->with(100)->andReturn(['id' => 100, 'stock_quantity' => 5]);
+        $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;
+        (new ReflectionProperty($fetcher, 'api_client_pool'))->setValue(null, ['https://store1.com' => $api]);
+
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(1);
+        $product->shouldReceive('get_sku')->andReturn('CURRENT-SKU');
+
+        $fetcher::prefetch_remote_batch_data([1], ['https://store1.com' => []], null, 'sku');
+
+        $this->assertSame(5, $fetcher::get_remote_product($product, 'https://store1.com', [])->stock_quantity);
+    }
+
     public function test_build_remote_index_omits_store_on_stream_error(): void
     {
         $this->installFakeApiClient('https://store1.com', function () {
@@ -440,8 +503,8 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $ref   = new ReflectionClass(WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class);
         $cache = $ref->getProperty('batch_cache')->getValue(null);
 
-        $this->assertSame(5, $cache['https://store1.com']['SKU-1']['stock_quantity']);
-        $this->assertSame(7, $cache['https://store1.com']['SKU-2']['stock_quantity']);
+        $this->assertSame(5, $cache['https://store1.com'][1]['stock_quantity']);
+        $this->assertSame(7, $cache['https://store1.com'][2]['stock_quantity']);
     }
 
     public function test_prefetch_remote_batch_data_skips_api_call_when_nothing_in_index(): void
@@ -476,7 +539,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $cache = $ref->getProperty('batch_cache')->getValue(null);
 
         // Confirmed-missing without ever calling the API.
-        $this->assertNull($cache['https://store1.com']['SKU-NOT-REMOTE']);
+        $this->assertNull($cache['https://store1.com'][1]);
     }
 
     // ── SKU/slug drift: stored remote-ID fallback ────────────────
@@ -530,10 +593,8 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $ref   = new ReflectionClass(WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class);
         $cache = $ref->getProperty('batch_cache')->getValue(null);
 
-        // Cached under the product's CURRENT search value (NEW-SKU), not the
-        // old one, so get_remote_product() (which looks up by current SKU)
-        // resolves it instead of reporting the product as missing.
-        $this->assertSame(999, $cache['https://store1.com']['NEW-SKU']['id']);
+        // Cache by local product ID so SKU drift cannot change the match.
+        $this->assertSame(999, $cache['https://store1.com'][1]['id']);
     }
 
     public function test_get_remote_product_resolves_via_stored_remote_id_when_live_search_would_miss(): void
@@ -600,7 +661,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $cache = $ref->getProperty('batch_cache');
         $cache->setValue(null, [
             'https://store1.com' => [
-                'SKU-CACHED' => ['id' => 55, 'sku' => 'SKU-CACHED', 'stock_quantity' => 9],
+                9 => ['id' => 55, 'sku' => 'SKU-CACHED', 'stock_quantity' => 9],
             ],
         ]);
 
@@ -612,6 +673,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         $pool->setValue(null, []);
 
         $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('get_id')->andReturn(9);
         $product->shouldReceive('get_sku')->andReturn('SKU-CACHED');
         $product->shouldReceive('get_slug')->andReturn('sku-cached');
 

@@ -233,7 +233,13 @@ class WC_Multi_Store_Deletion_Audit {
     /**
      * Record a terminal store outcome and recompute the overall audit status.
      */
-    public static function record_store_outcome(int $audit_id, string $store_url, string $status, ?string $error_message = null): void {
+    public static function record_store_outcome(
+        int $audit_id,
+        string $store_url,
+        string $status,
+        ?string $error_message = null,
+        bool $only_missing = false
+    ): bool {
         global $wpdb;
 
         $table_name = $wpdb->prefix . self::TABLE_NAME;
@@ -251,18 +257,19 @@ class WC_Multi_Store_Deletion_Audit {
                 $audit_id
             ), ARRAY_A);
             if (!$audit) {
-                return;
+                return false;
             }
 
             $stores = json_decode($audit['stores_affected'], true);
             if (!is_array($stores) || !in_array($store_url, $stores, true)) {
-                return;
+                return false;
             }
 
             $previous = $audit['product_data_after'];
             $after = $previous === null ? ['stores' => [], 'legacy' => true] : json_decode($previous, true);
-            if (($after['stores'][$store_url] ?? null) === $outcome) {
-                return;
+            $existing = $after['stores'][$store_url] ?? null;
+            if ($existing === $outcome || ($only_missing && $existing !== null)) {
+                return true;
             }
             $after['stores'][$store_url] = $outcome;
 
@@ -291,7 +298,7 @@ class WC_Multi_Store_Deletion_Audit {
                 'completed_at' => $pending ? null : current_time('mysql'),
             ], ['id' => $audit_id, 'product_data_after' => $previous], ['%s', '%s', '%s', '%s'], ['%d', '%s']);
             if ($updated === 1) {
-                return;
+                return true;
             }
             if ($updated === false) {
                 break;
@@ -299,6 +306,80 @@ class WC_Multi_Store_Deletion_Audit {
         }
 
         WC_Multi_Store_Logger::write(sprintf('Could not update deletion audit %d for store %s', $audit_id, $store_url), 'error');
+        return false;
+    }
+
+    /**
+     * Restore missing audit outcomes from terminal queue rows before they expire.
+     * Returns false if any evidence could not be read or recorded.
+     */
+    public static function reconcile_pending_outcomes(): bool {
+        global $wpdb;
+
+        $audit_table = $wpdb->prefix . self::TABLE_NAME;
+        $queue_table = $wpdb->prefix . WC_Multi_Store_Queue_Table::TABLE_NAME;
+        $after_id = 0;
+        $complete = true;
+        $batch_size = 100;
+
+        do {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Maintenance reads current audit rows in primary-key order.
+            $audits = $wpdb->get_results($wpdb->prepare(
+                "SELECT id, product_id, stores_affected, product_data_after FROM {$audit_table}
+                 WHERE status = 'pending' AND id > %d ORDER BY id ASC LIMIT %d",
+                $after_id,
+                $batch_size
+            ), ARRAY_A);
+            if (!is_array($audits) || !empty($wpdb->last_error)) {
+                return false;
+            }
+
+            foreach ($audits as $audit) {
+                $after_id = (int) $audit['id'];
+                $stores = json_decode($audit['stores_affected'], true);
+                $after = json_decode($audit['product_data_after'] ?? 'null', true);
+                if (!is_array($stores) || $stores === []) {
+                    continue;
+                }
+                $missing = array_diff_key(array_fill_keys($stores, true), $after['stores'] ?? []);
+                if ($missing === []) {
+                    continue;
+                }
+
+                // Include pending/processing rows: a newer retry takes precedence
+                // over an older terminal row for the same audit and store.
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Product ID is bound and queue rows are read from the database.
+                $items = $wpdb->get_results($wpdb->prepare(
+                    "SELECT store_url, status, last_error, extra_data FROM {$queue_table}
+                     WHERE product_id = %d AND sync_type = 'delete_product' ORDER BY id DESC",
+                    $audit['product_id']
+                ), ARRAY_A);
+                if (!is_array($items) || !empty($wpdb->last_error)) {
+                    $complete = false;
+                    continue;
+                }
+
+                foreach ($items as $item) {
+                    $store_url = $item['store_url'];
+                    $extra = json_decode($item['extra_data'] ?? 'null', true);
+                    if (!isset($missing[$store_url]) || (int) ($extra['audit_id'] ?? 0) !== $after_id) {
+                        continue;
+                    }
+
+                    unset($missing[$store_url]);
+                    $status = $item['status'];
+                    if (in_array($status, ['completed', 'failed'], true)
+                        && !self::record_store_outcome($after_id, $store_url, $status, $item['last_error'], only_missing: true)) {
+                        $complete = false;
+                    }
+                    if ($missing === []) {
+                        break;
+                    }
+                }
+            }
+        } while (count($audits) === $batch_size);
+
+        return $complete;
     }
 
     /**

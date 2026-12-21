@@ -187,3 +187,34 @@ try {
     $wpdb->delete($conflict_table, ['local_product_id' => 999001]);
 }
 WP_CLI::success('upgrade: repairing a legacy schema verifies columns and copying legacy conflicts can recover from a database error');
+
+$audit_store = 'https://audit-completed.invalid';
+$retry_store = 'https://audit-retry.invalid';
+$audit_id = WC_Multi_Store_Deletion_Audit::log_deletion(
+    999003, [$audit_store, $retry_store], 'manual', ['sku' => 'AUDIT-RECOVERY', 'name' => 'Audit recovery fixture']
+);
+mss_upgrade_check(is_int($audit_id), 'Could not create deletion audit fixture');
+$queue_table = $wpdb->prefix . WC_Multi_Store_Queue_Table::TABLE_NAME;
+$finished_id = WC_Multi_Store_Queue_Table::add(999003, $audit_store, 'delete_product', extra_data: ['audit_id' => $audit_id]);
+$retry_id = WC_Multi_Store_Queue_Table::add(999003, $retry_store, 'delete_product', extra_data: ['audit_id' => $audit_id]);
+mss_upgrade_check(is_int($finished_id) && is_int($retry_id), 'Could not seed deletion queue fixture');
+
+// Simulate a queue commit followed by a crash before the audit write.
+$wpdb->update($queue_table, [
+    'status' => 'completed',
+    'completed_at' => gmdate('Y-m-d H:i:s', time() - 8 * DAY_IN_SECONDS),
+], ['id' => $finished_id]);
+(new WC_Multi_Store_Action_Scheduler_Manager())->daily_maintenance_action();
+
+$read_audit = static fn (): array => WC_Multi_Store_Deletion_Audit::get_logs(['product_id' => 999003, 'limit' => 1])[0];
+$audit = $read_audit();
+mss_upgrade_check($audit['status'] === 'pending', 'Maintenance closed a deletion with a retry pending');
+mss_upgrade_check($audit['product_data_after']['stores'] === [
+    $audit_store => ['status' => 'completed'],
+], 'Maintenance did not recover the first store outcome');
+mss_upgrade_check($wpdb->get_var($wpdb->prepare("SELECT id FROM {$queue_table} WHERE id = %d", $finished_id)) === null, 'Expected cleanup to remove the already reconciled queue row');
+
+WC_Multi_Store_Queue_Table::mark_completed($retry_id);
+mss_upgrade_check(WC_Multi_Store_Deletion_Audit::reconcile_pending_outcomes(), 'Could not reconcile the final store outcome');
+mss_upgrade_check($read_audit()['status'] === 'completed', 'Audit did not close when both stores finished');
+WP_CLI::success('upgrade: maintenance restores missing deletion audit outcomes before queue cleanup');
