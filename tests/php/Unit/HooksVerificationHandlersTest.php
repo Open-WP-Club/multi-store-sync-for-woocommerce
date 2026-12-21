@@ -165,7 +165,7 @@ class HooksVerificationHandlersTest extends WC_Multi_Store_TestCase
         $this->assertNotLogged('could not start');
         $this->assertCount(1, $this->single, 'First batch action must be scheduled');
         $this->assertSame('wc_multi_store_sync', $this->single[0][3]);
-        $this->assertSame([0], $this->single[0][2]);
+        $this->assertSame([0, $this->transients[self::PROGRESS]['run_id']], $this->single[0][2]);
         $this->assertSame('running', $this->transients[self::PROGRESS]['status']);
         // The product-ID list lives in its own option (written once) so the
         // per-batch progress updates stay small.
@@ -257,8 +257,35 @@ class HooksVerificationHandlersTest extends WC_Multi_Store_TestCase
         $this->hooks->on_async_verification_batch(0);
 
         $this->assertLogged('Async verification batch hook triggered with batch: 0 (type: integer)');
-        $this->assertLogged('Async verification batch skipped: no active verification (progress: null, status: N/A)');
+        $this->assertLogged('Async verification batch skipped: no matching active verification (progress: null, status: N/A)');
         $this->assertSame([], $this->deletedTransients);
+    }
+
+    public function test_async_start_can_retry_after_action_scheduler_rejects_the_first_batch(): void
+    {
+        $this->options['wc_multi_store_sync_stores'] = ['https://a.com' => ['status' => 'active']];
+        WP_Query::$resultsQueue = [[1], [1]];
+        Functions\when('as_schedule_single_action')->alias(function (...$args) {
+            $this->single[] = $args;
+            return count($this->single) === 1 ? 0 : 77;
+        });
+
+        $first = WC_Multi_Store_Weekly_Sync_Verifier::schedule_async_verification();
+
+        $this->assertFalse($first['success']);
+        $this->assertArrayNotHasKey(self::PROGRESS, $this->transients);
+        $this->assertArrayNotHasKey(WC_Multi_Store_Weekly_Verification_Scheduler::VERIFICATION_LOCK, $this->transients);
+        $this->assertArrayNotHasKey(WC_Multi_Store_Weekly_Verification_Scheduler::VERIFICATION_LOCK_OPTION, $this->options);
+        $this->assertArrayNotHasKey(WC_Multi_Store_Weekly_Verification_Scheduler::ASYNC_PRODUCTS_OPTION, $this->options);
+
+        $retry = WC_Multi_Store_Weekly_Sync_Verifier::schedule_async_verification();
+
+        $this->assertTrue($retry['success']);
+        $progress = $this->transients[self::PROGRESS];
+        $this->assertNotSame($this->single[0][2][1], $progress['run_id']);
+        $this->hooks->on_async_verification_batch(...$this->single[0][2]);
+        $this->hooks->on_async_verification_batch(0); // Untagged jobs from older installations cannot process a tagged run.
+        $this->assertSame($progress, $this->transients[self::PROGRESS]);
     }
 
     public function test_async_batch_casts_string_argument_to_int_for_the_verifier(): void

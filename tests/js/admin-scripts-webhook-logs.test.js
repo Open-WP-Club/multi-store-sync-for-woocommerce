@@ -76,7 +76,7 @@ test('filters are read from the form and sent when Filter is clicked', () => {
 test('the type select offers every webhook log type used by the server', () => {
     const page = openViewer();
     const values = page.byId('webhook-log-type-filter').querySelectorAll('option').map(o => o.value);
-    assert.deepEqual(values, ['', 'order_received', 'stock_deducted', 'stock_synced', 'auth_failed', 'validation_error', 'product_not_found', 'rate_limited']);
+    assert.deepEqual(values, ['', 'order_received', 'stock_deducted', 'stock_synced', 'stock_sync_queued', 'auth_failed', 'validation_error', 'product_not_found', 'rate_limited']);
 });
 
 test('a successful list response renders the table, hides pagination for a single page and loads stats', async () => {

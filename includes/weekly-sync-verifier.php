@@ -169,8 +169,8 @@ class WC_Multi_Store_Weekly_Sync_Verifier {
      *
      * @param int $batch_number Current batch number (0-indexed)
      */
-    public static function process_verification_batch(int $batch_number): void {
-        WC_Multi_Store_Weekly_Verification_Scheduler::process_verification_batch($batch_number);
+    public static function process_verification_batch(int $batch_number, ?string $run_id = null): void {
+        WC_Multi_Store_Weekly_Verification_Scheduler::process_verification_batch($batch_number, $run_id);
     }
 
     /**
@@ -178,8 +178,8 @@ class WC_Multi_Store_Weekly_Sync_Verifier {
      *
      * @param int $batch_number Batch number (0-indexed) that failed
      */
-    public static function continue_after_failed_batch(int $batch_number): void {
-        WC_Multi_Store_Weekly_Verification_Scheduler::continue_after_failed_batch($batch_number);
+    public static function continue_after_failed_batch(int $batch_number, ?string $run_id = null): void {
+        WC_Multi_Store_Weekly_Verification_Scheduler::continue_after_failed_batch($batch_number, $run_id);
     }
 
     /**

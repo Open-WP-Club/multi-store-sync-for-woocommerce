@@ -184,9 +184,9 @@ class QueueManagerBulkLookupsTest extends WC_Multi_Store_TestCase
         $this->db([], true);
         $stores = ['https://a.com' => ['status' => 'active'], 'https://b.com' => ['status' => 'active']];
 
-        $added = $this->invoke('queue_product_to_stores', [42, [1], [2], 'price_quantity', 3, 'stock_change', $stores]);
+        $result = $this->invoke('queue_product_to_stores', [42, [1], [2], 'price_quantity', 3, 'stock_change', $stores]);
 
-        $this->assertSame(2, $added);
+        $this->assertSame(['added' => 2, 'failed' => []], $result);
         $this->assertCount(2, $this->inserts);
         $this->assertSame(['https://a.com', 'https://b.com'], array_column($this->inserts, 'store_url'));
         foreach ($this->inserts as $row) {
@@ -208,9 +208,9 @@ class QueueManagerBulkLookupsTest extends WC_Multi_Store_TestCase
             'https://open.com' => [],
         ];
 
-        $added = $this->invoke('queue_product_to_stores', [1, [5], [9], 'full_product', 5, 'manual', $stores]);
+        $result = $this->invoke('queue_product_to_stores', [1, [5], [9], 'full_product', 5, 'manual', $stores]);
 
-        $this->assertSame(2, $added);
+        $this->assertSame(['added' => 2, 'failed' => []], $result);
         $this->assertSame(['https://ok.com', 'https://open.com'], array_column($this->inserts, 'store_url'));
     }
 
@@ -219,13 +219,13 @@ class QueueManagerBulkLookupsTest extends WC_Multi_Store_TestCase
         $this->db([], true);
         $stores = ['https://a.com' => ['exclude_tags' => [3]]];
 
-        $added = $this->invoke('queue_product_to_stores', [1, [], [3], 'full_product', 5, 'manual', $stores]);
+        $result = $this->invoke('queue_product_to_stores', [1, [], [3], 'full_product', 5, 'manual', $stores]);
 
-        $this->assertSame(0, $added);
+        $this->assertSame(['added' => 0, 'failed' => []], $result);
         $this->assertSame([], $this->inserts);
     }
 
-    public function test_queue_product_to_stores_does_not_count_failed_enqueues(): void
+    public function test_queue_product_to_stores_reports_failed_targets(): void
     {
         global $wpdb;
         $this->db([], false);
@@ -233,15 +233,15 @@ class QueueManagerBulkLookupsTest extends WC_Multi_Store_TestCase
         $wpdb->shouldReceive('get_var')->andReturn(0);
         $wpdb->shouldNotReceive('insert');
 
-        $added = $this->invoke('queue_product_to_stores', [1, [], [], 'full_product', 5, 'manual', ['https://a.com' => []]]);
+        $result = $this->invoke('queue_product_to_stores', [1, [], [], 'full_product', 5, 'manual', ['https://a.com' => []]]);
 
-        $this->assertSame(0, $added);
+        $this->assertSame(['added' => 0, 'failed' => ['https://a.com']], $result);
     }
 
-    public function test_queue_product_to_stores_with_no_stores_returns_zero(): void
+    public function test_queue_product_to_stores_with_no_stores_reports_no_work(): void
     {
         $this->db([], true);
 
-        $this->assertSame(0, $this->invoke('queue_product_to_stores', [1, [], [], 'full_product', 5, 'manual', []]));
+        $this->assertSame(['added' => 0, 'failed' => []], $this->invoke('queue_product_to_stores', [1, [], [], 'full_product', 5, 'manual', []]));
     }
 }

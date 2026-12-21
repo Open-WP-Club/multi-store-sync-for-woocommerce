@@ -143,6 +143,10 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
                     return $m[0] === '%d' ? (string) (int) $v : "'" . addslashes((string) $v) . "'";
                 }, $query);
             }
+            public function get_var(string $query): int
+            {
+                return str_contains($query, 'GET_LOCK') ? 1 : 0;
+            }
             public function query(string $query): int|false
             {
                 return $this->test->handleQuery($query);
@@ -150,9 +154,9 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
         };
 
         $queue = Mockery::mock('WC_Multi_Store_Queue_Manager');
-        $queue->shouldReceive('add_product')->andReturnUsing(function (int $id, string $trigger, int $prio = 0) {
-            $this->queued[] = [$id, $trigger, $prio];
-            return 1;
+        $queue->shouldReceive('queue_webhook_stock_propagation')->andReturnUsing(function (int $id, ?array $stores_pending) {
+            $this->queued[] = [$id, $stores_pending];
+            return ['added' => 1, 'failed' => []];
         });
         WC_Multi_Store_Sync::reset_instance();
         WC_MSS()->queue_manager = $queue;
@@ -179,6 +183,9 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
                 return 0;
             }
             $this->receipts[$key] = ['state' => 'pending'];
+            return 1;
+        }
+        if (str_starts_with($query, 'SELECT RELEASE_LOCK')) {
             return 1;
         }
         $this->sql[] = $query;
@@ -1018,7 +1025,7 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
         $this->assertSame(0, $data['products_failed']);
         $this->assertSame(26, $this->stock[10]);
         $this->assertSame(0, $this->stock[11]);
-        $this->assertSame([[10, 'webhook_stock_change', 1], [11, 'webhook_stock_change', 1]], $this->queued);
+        $this->assertSame([[10, null], [11, null]], $this->queued);
 
         $key = 'wc_mss_wh_seen_' . md5(self::STORE . '|900|processing');
         $this->assertArrayHasKey($key, $this->transients);
@@ -1432,7 +1439,7 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
         $this->assertSame(['SKU SKU-11: Stock deduction failed unexpectedly'], $data['errors']);
         $this->assertStringNotContainsString('SQLSTATE', json_encode($data), 'exception text must not reach the response');
         $this->assertFalse(WC_Multi_Store_Webhook_Receiver::$is_processing_webhook);
-        $this->assertSame([[10, 'webhook_stock_change', 1], [12, 'webhook_stock_change', 1]], $this->queued);
+        $this->assertSame([[10, null], [12, null]], $this->queued);
         $this->assertArrayHasKey($this->dedupKey(610), $this->transients, 'partial success must be marked as handled');
     }
 
@@ -1596,19 +1603,50 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
         $this->assertSame(28, $this->stock[10]);
     }
 
-    public function test_escaping_exception_after_deduction_leaves_pending_receipt_for_reconciliation(): void
+    public function test_escaping_queue_exception_leaves_a_durable_propagation_job(): void
     {
         $this->addProduct(10, 'SKU-10', 30);
         $queue = Mockery::mock(WC_Multi_Store_Queue_Manager::class);
-        $queue->shouldReceive('add_product')->once()->andThrow(new RuntimeException('queue unavailable'));
+        $queue->shouldReceive('queue_webhook_stock_propagation')->once()->with(10, null)
+            ->andThrow(new RuntimeException('queue unavailable'));
         WC_MSS()->queue_manager = $queue;
         $order = $this->order([['sku' => 'SKU-10', 'quantity' => 2]], 806);
         $first = $this->receiver->handle_order_webhook($this->request($order));
-        $this->assertSame(503, $first->get_error_data()['status']);
+        $this->assertSame(202, $first->get_status());
+        $this->assertFalse($first->get_data()['success']);
+        $this->assertTrue($first->get_data()['propagation_pending']);
+        $job_key = 'wc_mss_wh_stock_pending_' . md5(self::STORE . '|806');
+        $this->assertSame([10 => null], $this->receipts[$job_key]['products']);
+
+        $queue->shouldReceive('queue_webhook_stock_propagation')->once()->with(10, null)->andReturn(['added' => 1, 'failed' => []]);
         $retry = $this->receiver->handle_order_webhook($this->request($order));
-        $this->assertSame(503, $retry->get_error_data()['status']);
+        $this->assertSame(200, $retry->get_status());
+        $this->assertTrue($retry->get_data()['duplicate']);
+        $this->assertArrayNotHasKey($job_key, $this->receipts);
         $this->assertSame(28, $this->stock[10]);
         $this->assertFalse(WC_Multi_Store_Webhook_Receiver::$is_processing_webhook);
     }
 
+    public function test_partial_enqueue_retries_only_the_failed_targets_without_deducting_again(): void
+    {
+        $this->addProduct(10, 'SKU-10', 30);
+        $queue = Mockery::mock(WC_Multi_Store_Queue_Manager::class);
+        $queue->shouldReceive('queue_webhook_stock_propagation')->once()->with(10, null)
+            ->andReturn(['added' => 1, 'failed' => ['https://retry.example']]);
+        WC_MSS()->queue_manager = $queue;
+
+        $order = $this->order([['sku' => 'SKU-10', 'quantity' => 2]], 807);
+        $first = $this->receiver->handle_order_webhook($this->request($order));
+        $this->assertSame(202, $first->get_status());
+        $this->assertFalse($first->get_data()['success']);
+        $job_key = 'wc_mss_wh_stock_pending_' . md5(self::STORE . '|807');
+        $this->assertSame([10 => ['https://retry.example']], $this->receipts[$job_key]['products']);
+
+        $queue->shouldReceive('queue_webhook_stock_propagation')->once()->with(10, ['https://retry.example'])->andReturn(['added' => 1, 'failed' => []]);
+        $retry = $this->receiver->handle_order_webhook($this->request($order));
+        $this->assertSame(200, $retry->get_status());
+        $this->assertTrue($retry->get_data()['duplicate']);
+        $this->assertSame(28, $this->stock[10]);
+        $this->assertArrayNotHasKey($job_key, $this->receipts);
+    }
 }

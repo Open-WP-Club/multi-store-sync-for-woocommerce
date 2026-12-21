@@ -1077,6 +1077,92 @@ class WeeklyVerificationSchedulerTest extends WC_Multi_Store_TestCase
         $this->assertSame(2, $captured['processed_products'], 'the failed batch must not count as processed');
     }
 
+    public static function rejectedSuccessorProvider(): array
+    {
+        return [
+            'processed batch' => ['process_verification_batch', [1, 2]],
+            'failed batch' => ['continue_after_failed_batch', [0, 1, 2]],
+            'report storage unavailable' => ['process_verification_batch', [1, 2], true],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('rejectedSuccessorProvider')]
+    public function test_rejected_successor_finalizes_partial_run_and_releases_lock(string $handler, array $unverified_batches, bool $report_fails = false): void
+    {
+        WC_Multi_Store_Settings::clear_static_cache();
+        $saved = null;
+        $this->mockGhostScanDependencies(function (string $table, array $data) use (&$saved, $report_fails): void {
+            if ($report_fails) {
+                throw new RuntimeException('Report database is unavailable');
+            }
+            $saved = $data;
+        });
+        Functions\when('maybe_serialize')->alias(fn($value) => serialize($value));
+        Functions\when('wc_get_product')->justReturn(false);
+        Functions\when('current_time')->justReturn('2024-01-15 10:05:00');
+
+        $progress = [
+            'status' => 'running',
+            'run_id' => 'current-run',
+            'current_batch' => 0,
+            'batch_size' => 2,
+            'total_batches' => 3,
+            'product_ids' => [1, 2, 3, 4, 5, 6],
+            'started_at' => '2024-01-15 10:00:00',
+            'processed_products' => 0,
+            'stores_checked' => 1,
+            'discrepancies_found' => 0,
+            'missing_products' => 0,
+            'orphan_products' => 0,
+            'stock_mismatches' => 0,
+            'price_mismatches' => 0,
+            'details' => [],
+        ];
+        $progress_key = WC_Multi_Store_Weekly_Verification_Scheduler::ASYNC_PROGRESS_TRANSIENT;
+        Functions\when('get_transient')->alias(function ($key) use ($progress_key, &$progress) {
+            return $key === $progress_key ? $progress : false;
+        });
+        Functions\when('set_transient')->alias(function ($key, $value) use ($progress_key, &$progress) {
+            if ($key === $progress_key) {
+                $progress = $value;
+            }
+            return true;
+        });
+        Functions\expect('as_schedule_single_action')
+            ->once()
+            ->with(\Mockery::type('int'), WC_Multi_Store_Weekly_Verification_Scheduler::ASYNC_BATCH_HOOK, [1, 'current-run'], 'wc_multi_store_sync')
+            ->andReturn(0);
+        $deleted_options = [];
+        Functions\when('delete_option')->alias(function ($key) use (&$deleted_options) {
+            $deleted_options[] = $key;
+            return true;
+        });
+        $deleted_transients = [];
+        Functions\when('delete_transient')->alias(function ($key) use (&$deleted_transients) {
+            $deleted_transients[] = $key;
+            return true;
+        });
+
+        WC_Multi_Store_Weekly_Verification_Scheduler::{$handler}(0, 'current-run');
+
+        $this->assertSame('partial', $progress['status']);
+        $this->assertSame(1, $progress['current_batch']);
+        $this->assertSame($unverified_batches, $progress['failed_batches']);
+        $this->assertArrayNotHasKey('product_ids', $progress);
+        $this->assertSame([
+            WC_Multi_Store_Weekly_Verification_Scheduler::ASYNC_PRODUCTS_OPTION,
+            WC_Multi_Store_Weekly_Verification_Scheduler::VERIFICATION_LOCK_OPTION,
+        ], $deleted_options);
+        $this->assertSame([WC_Multi_Store_Weekly_Verification_Scheduler::VERIFICATION_LOCK], $deleted_transients);
+        if ($report_fails) {
+            $this->assertNull($saved);
+        } else {
+            $report = unserialize($saved['report_data']);
+            $this->assertSame('partial', $report['status']);
+            $this->assertSame($unverified_batches, $report['failed_batches']);
+        }
+    }
+
     public function test_continue_after_failed_batch_on_the_last_batch_finalizes_the_run(): void
     {
         WC_Multi_Store_Settings::clear_static_cache();

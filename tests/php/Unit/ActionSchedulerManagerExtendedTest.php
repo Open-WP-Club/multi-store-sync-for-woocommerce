@@ -278,35 +278,94 @@ class ActionSchedulerManagerExtendedTest extends WC_Multi_Store_TestCase
 
     // ── process_force_sync_batch ─────────────────────────────────
 
-    public function test_process_force_sync_batch_handles_exception(): void
+    public function test_process_force_sync_batch_logs_and_propagates_queue_exception(): void
     {
-        // A throw while queueing must be contained and logged: an uncaught
-        // exception would make Action Scheduler mark the action failed and
-        // stop the force-sync batch chain.
         $this->captureSideEffects();
         WP_Query::$resultsQueue = [[21]];
-        $this->mockQueueManager()->shouldReceive('add_product')->once()->andThrow(new \RuntimeException('queue down'));
+        $this->mockQueueManager()->shouldReceive('add_products')->once()->andThrow(new \RuntimeException('queue down'));
 
-        (new WC_Multi_Store_Action_Scheduler_Manager())->process_force_sync_batch(4);
-
-        $this->assertCount(1, $this->logSink->lines);
-        $this->assertSame('error', $this->logSink->lines[0][0]);
-        $this->assertStringStartsWith('Force sync batch failed for page 4: queue down in ', $this->logSink->lines[0][1]);
-        $this->addToAssertionCount(\Mockery::getContainer()->mockery_getExpectationCount());
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('queue down');
+        try {
+            (new WC_Multi_Store_Action_Scheduler_Manager())->process_force_sync_batch(4);
+        } finally {
+            $this->assertCount(1, $this->logSink->lines);
+            $this->assertSame('error', $this->logSink->lines[0][0]);
+            $this->assertStringStartsWith('Force sync batch failed for page 4: queue down in ', $this->logSink->lines[0][1]);
+        }
     }
 
-    public function test_process_force_sync_batch_delegates_and_queues_products(): void
+    public function test_process_force_sync_batch_counts_successful_queue_requests_not_products(): void
     {
         $this->captureSideEffects();
         WP_Query::$resultsQueue = [[21, 22]];
-        $this->mockQueueManager()
-            ->shouldReceive('add_product')->once()->with(21, 'force_sync', 1)
-            ->shouldReceive('add_product')->once()->with(22, 'force_sync', 1);
+        $this->mockQueueManager()->shouldReceive('add_products')->once()
+            ->with([21, 22], 'force_sync', 1)->andReturn(3);
 
         (new WC_Multi_Store_Action_Scheduler_Manager())->process_force_sync_batch(1);
 
-        $this->assertContains('Force sync complete: 2 products queued total', $this->loggedMessages());
-        $this->addToAssertionCount(\Mockery::getContainer()->mockery_getExpectationCount());
+        $this->assertContains(
+            'Force sync queueing complete: 2 products examined, 3 product-store queue requests accepted',
+            $this->loggedMessages()
+        );
+    }
+
+    public function test_process_force_sync_exact_batch_carries_totals_to_empty_completion(): void
+    {
+        $this->captureSideEffects();
+        $product_ids = range(1, 50);
+        WP_Query::$resultsQueue = [$product_ids, []];
+        $this->mockQueueManager()->shouldReceive('add_products')->once()
+            ->with($product_ids, 'force_sync', 1)->andReturn(32);
+        Functions\expect('as_schedule_single_action')->once()->with(
+            \Mockery::type('int'),
+            'wc_multi_store_sync_force_sync_batch',
+            ['page' => 2, 'examined' => 50, 'accepted' => 32],
+            'wc_multi_store_sync'
+        )->andReturn(42);
+
+        $scheduler = new WC_Multi_Store_Action_Scheduler_Manager();
+        $scheduler->process_force_sync_batch(1);
+        $scheduler->process_force_sync_batch(2, 50, 32);
+
+        $this->assertContains('Force sync progress (batch 1): 50 products examined, 32 product-store queue requests accepted', $this->loggedMessages());
+        $this->assertContains('Force sync queueing complete: 50 products examined, 32 product-store queue requests accepted', $this->loggedMessages());
+    }
+
+    public function test_process_force_sync_reports_continuation_insert_failure_as_failed_action(): void
+    {
+        $this->captureSideEffects();
+        $product_ids = range(51, 100);
+        WP_Query::$resultsQueue = [$product_ids];
+        $this->mockQueueManager()->shouldReceive('add_products')->once()
+            ->with($product_ids, 'force_sync', 1)->andReturn(16);
+        Functions\expect('as_schedule_single_action')->once()->with(
+            \Mockery::type('int'),
+            'wc_multi_store_sync_force_sync_batch',
+            ['page' => 3, 'examined' => 100, 'accepted' => 48],
+            'wc_multi_store_sync'
+        )->andReturn(0);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Could not schedule page 3 after examining 100 products and accepting 48 queue requests.');
+        try {
+            (new WC_Multi_Store_Action_Scheduler_Manager())->process_force_sync_batch(2, 50, 32);
+        } finally {
+            $this->assertCount(1, $this->logSink->lines);
+            $this->assertStringStartsWith('Force sync batch failed for page 2:', $this->logSink->lines[0][1]);
+        }
+    }
+
+    public function test_process_force_sync_warns_when_no_queue_requests_were_accepted(): void
+    {
+        $this->captureSideEffects();
+        WP_Query::$resultsQueue = [[21]];
+        $this->mockQueueManager()->shouldReceive('add_products')->once()
+            ->with([21], 'force_sync', 1)->andReturn(0);
+
+        (new WC_Multi_Store_Action_Scheduler_Manager())->process_force_sync_batch(1);
+
+        $this->assertSame([['warning', 'Force sync queueing complete: 1 products examined, 0 product-store queue requests accepted']], $this->logSink->lines);
     }
 
     // ── get_products_for_scheduled_sync_batch ─────────────────────

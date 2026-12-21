@@ -27,7 +27,8 @@ class WcSettingsIntegrationTest extends WC_Multi_Store_TestCase
         Functions\when('esc_url_raw')->alias(fn($v) => $v);
         Functions\when('absint')->alias(fn($v) => (int) $v);
         Functions\when('wp_verify_nonce')->justReturn(true);
-        Functions\when('as_schedule_single_action')->justReturn(null);
+        Functions\when('as_schedule_single_action')->justReturn(0);
+        Functions\when('as_get_scheduled_actions')->justReturn([]);
 
         // Load the class after Brain Monkey is set up
         if (!class_exists('WC_Multi_Store_Settings_Integration', false)) {
@@ -646,6 +647,7 @@ class WcSettingsIntegrationTest extends WC_Multi_Store_TestCase
         Functions\when('check_ajax_referer')->justReturn(1);
         $this->configureStores(false);
         Functions\expect('as_schedule_single_action')->never();
+        Functions\expect('as_get_scheduled_actions')->never();
         Functions\expect('as_unschedule_all_actions')->never();
 
         $this->callAjax('ajax_force_sync_all');
@@ -661,35 +663,82 @@ class WcSettingsIntegrationTest extends WC_Multi_Store_TestCase
         $this->configureStores(true);
         Functions\when('wp_count_posts')->justReturn((object) ['publish' => 0, 'draft' => 12]);
         Functions\expect('as_schedule_single_action')->never();
+        Functions\expect('as_get_scheduled_actions')->never();
 
         $this->callAjax('ajax_force_sync_all');
 
         $this->assertSame(['message' => 'No products found to sync.'], $sent()['data']);
     }
 
-    public function test_force_sync_all_cancels_stale_batches_then_schedules_the_first_page(): void
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    public function test_force_sync_all_replaces_pending_batches_only_after_successful_insert(): void
     {
         $sent = $this->haltingJsonResponses();
         Functions\when('check_ajax_referer')->justReturn(1);
         $this->configureStores(true);
         Functions\when('wp_count_posts')->justReturn((object) ['publish' => 250]);
 
+        eval('class ActionScheduler_Store { const STATUS_PENDING = "pending"; }');
+        eval('class ActionScheduler { public static $store; public static function store() { return self::$store; } }');
+        $store = \Mockery::mock();
+        ActionScheduler::$store = $store;
         $calls = [];
-        Functions\when('as_unschedule_all_actions')->alias(function (...$args) use (&$calls) {
-            $calls[] = ['unschedule', $args];
+        Functions\when('as_get_scheduled_actions')->alias(function (array $args, string $format) use (&$calls): array {
+            $calls[] = 'lookup';
+            $this->assertSame([
+                'hook' => 'wc_multi_store_sync_force_sync_batch',
+                'group' => 'wc_multi_store_sync',
+                'status' => 'pending',
+                'claimed' => false,
+                'per_page' => -1,
+            ], $args);
+            $this->assertSame('ids', $format);
+            return [40, 41];
         });
-        Functions\when('as_schedule_single_action')->alias(function (...$args) use (&$calls) {
-            $calls[] = ['schedule', $args];
+        Functions\when('as_schedule_single_action')->alias(function (int $time, string $hook, array $args, string $group) use (&$calls): int {
+            $calls[] = 'insert';
+            $this->assertSame('wc_multi_store_sync_force_sync_batch', $hook);
+            $this->assertSame(['page' => 1, 'examined' => 0, 'accepted' => 0], $args);
+            $this->assertSame('wc_multi_store_sync', $group);
+            return 42;
+        });
+        $store->shouldReceive('get_status')->once()->with(40)->andReturn('pending');
+        $store->shouldReceive('get_status')->once()->with(41)->andReturn('in-progress');
+        $store->shouldReceive('cancel_action')->once()->with(40)->andReturnUsing(function () use (&$calls): void {
+            $calls[] = 'cancel';
         });
 
         $this->callAjax('ajax_force_sync_all');
 
-        $this->assertSame(['unschedule', 'schedule'], array_column($calls, 0), 'stale batches must be cleared before the new run starts');
-        $this->assertSame(['wc_multi_store_sync_force_sync_batch', [], 'wc_multi_store_sync'], $calls[0][1]);
-        $this->assertSame('wc_multi_store_sync_force_sync_batch', $calls[1][1][1]);
-        $this->assertSame(['page' => 1], $calls[1][1][2]);
-        $this->assertSame('wc_multi_store_sync', $calls[1][1][3]);
+        $this->assertSame(['lookup', 'insert', 'cancel'], $calls);
         $this->assertTrue($sent()['success']);
         $this->assertStringContainsString('250 products', $sent()['data']['message']);
+    }
+
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    public function test_force_sync_all_reports_insert_failure_without_cancelling_previous_work(): void
+    {
+        $sent = $this->haltingJsonResponses();
+        Functions\when('check_ajax_referer')->justReturn(1);
+        $this->configureStores(true);
+        Functions\when('wp_count_posts')->justReturn((object) ['publish' => 250]);
+
+        eval('class ActionScheduler_Store { const STATUS_PENDING = "pending"; }');
+        eval('class ActionScheduler { public static $store; public static function store() { return self::$store; } }');
+        $store = \Mockery::mock();
+        ActionScheduler::$store = $store;
+        $store->shouldNotReceive('cancel_action');
+        Functions\when('as_get_scheduled_actions')->justReturn([40]);
+        $attempted = 0;
+        Functions\when('as_schedule_single_action')->alias(function () use (&$attempted): int {
+            $attempted++;
+            return 0;
+        });
+
+        $this->callAjax('ajax_force_sync_all');
+
+        $this->assertSame(1, $attempted);
+        $this->assertFalse($sent()['success']);
+        $this->assertStringContainsString('Could not schedule force sync', $sent()['data']['message']);
     }
 }

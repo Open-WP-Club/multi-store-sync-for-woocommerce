@@ -61,7 +61,7 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         add_action(self::ACTION_HOOK_QUEUE, $this->process_queue_action(...));
         add_action(self::ACTION_HOOK_SCHEDULED_SYNC, $this->scheduled_sync_action(...));
         add_action(self::ACTION_HOOK_DEBOUNCED_ORDER, $this->process_debounced_order_action(...), 10, 1);
-        add_action(self::ACTION_HOOK_FORCE_SYNC_BATCH, $this->process_force_sync_batch(...), 10, 1);
+        add_action(self::ACTION_HOOK_FORCE_SYNC_BATCH, $this->process_force_sync_batch(...), 10, 3);
         add_action(self::ACTION_HOOK_MAINTENANCE, $this->daily_maintenance_action(...));
 
         // Schedule recurring actions after Action Scheduler is loaded
@@ -69,14 +69,50 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         add_action('init', $this->ensure_scheduled(...), 10);
     }
 
-    /**
-     * Process force sync batch action callback
-     *
-     * @param int $page Page number to process
-     */
-    public function process_force_sync_batch(int $page = 1): void {
+    public static function restart_force_sync(): bool {
+        $pending = as_get_scheduled_actions([
+            'hook' => self::ACTION_HOOK_FORCE_SYNC_BATCH,
+            'group' => self::ACTION_GROUP,
+            'status' => ActionScheduler_Store::STATUS_PENDING,
+            'claimed' => false,
+            'per_page' => -1,
+        ], 'ids');
+
+        if (!self::schedule_force_sync_batch(1)) {
+            return false;
+        }
+
+        // Preserve the previous pending work if its replacement could not be saved.
+        foreach ($pending as $action_id) {
+            try {
+                $store = ActionScheduler::store();
+                if ($store->get_status($action_id) === ActionScheduler_Store::STATUS_PENDING) {
+                    $store->cancel_action($action_id);
+                }
+            } catch (\Throwable $e) {
+                WC_Multi_Store_Logger::write(sprintf(
+                    'Could not cancel replaced force sync action %d: %s',
+                    $action_id,
+                    $e->getMessage()
+                ), 'warning');
+            }
+        }
+
+        return true;
+    }
+
+    public static function schedule_force_sync_batch(int $page, int $examined = 0, int $accepted = 0): bool {
+        return as_schedule_single_action(
+            time(),
+            self::ACTION_HOOK_FORCE_SYNC_BATCH,
+            ['page' => $page, 'examined' => $examined, 'accepted' => $accepted],
+            self::ACTION_GROUP
+        ) > 0;
+    }
+
+    public function process_force_sync_batch(int $page = 1, int $examined = 0, int $accepted = 0): void {
         try {
-            WC_Multi_Store_Settings_Integration::process_force_sync_batch($page);
+            WC_Multi_Store_Settings_Integration::process_force_sync_batch($page, $examined, $accepted);
         } catch (\Throwable $e) {
             WC_Multi_Store_Logger::write(sprintf(
                 'Force sync batch failed for page %d: %s in %s:%d',
@@ -85,6 +121,9 @@ class WC_Multi_Store_Action_Scheduler_Manager {
                 $e->getFile(),
                 $e->getLine()
             ), 'error');
+
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Action Scheduler catches the exception and records the failed action.
+            throw new \RuntimeException($e->getMessage(), 0, $e);
         }
     }
 

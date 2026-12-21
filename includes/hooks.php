@@ -81,7 +81,7 @@ class WC_Multi_Store_Hooks {
         add_action('wc_multi_store_weekly_verification', $this->on_weekly_verification(...));
 
         // Async verification batch hook (Action Scheduler)
-        add_action('wc_mss_async_verification_batch', $this->on_async_verification_batch(...), 10, 1);
+        add_action('wc_mss_async_verification_batch', $this->on_async_verification_batch(...), 10, 2);
     }
 
     /**
@@ -740,11 +740,11 @@ class WC_Multi_Store_Hooks {
      *
      * @param int $batch Batch number
      */
-    public function on_async_verification_batch($batch): void {
+    public function on_async_verification_batch($batch, ?string $run_id = null): void {
         WC_Multi_Store_Logger::write(sprintf('Async verification batch hook triggered with batch: %s (type: %s)', print_r($batch, true), gettype($batch)));
 
         try {
-            WC_Multi_Store_Weekly_Sync_Verifier::process_verification_batch((int) $batch);
+            WC_Multi_Store_Weekly_Sync_Verifier::process_verification_batch((int) $batch, $run_id);
         } catch (\Throwable $e) {
             WC_Multi_Store_Logger::write(sprintf(
                 'Async verification batch %d failed with exception: %s in %s:%d',
@@ -758,7 +758,7 @@ class WC_Multi_Store_Hooks {
             // verification: keep the progress alive and advance the chain to
             // the next batch (the failed batch's products stay unverified —
             // logged above).
-            WC_Multi_Store_Weekly_Sync_Verifier::continue_after_failed_batch((int) $batch);
+            WC_Multi_Store_Weekly_Sync_Verifier::continue_after_failed_batch((int) $batch, $run_id);
         }
     }
 }

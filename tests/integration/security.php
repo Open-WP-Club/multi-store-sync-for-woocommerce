@@ -59,3 +59,64 @@ global $wpdb;
 $autoload = $wpdb->get_var($wpdb->prepare("SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", 'wc_mss_wh_order_' . md5('http://target|501')));
 mss_security_check(in_array($autoload, ['no', 'off'], true), 'Order receipts must not autoload');
 WP_CLI::success('security: durable stock receipts');
+
+// Simulate failure for one store after stock was deducted. The duplicate
+// delivery must recover only that store's queue request.
+$stock_before_propagation = (int) wc_get_product($product->get_id())->get_stock_quantity();
+$stores_before_propagation = get_option('wc_multi_store_sync_stores');
+$retry_store = 'https://stock-retry.invalid';
+update_option('wc_multi_store_sync_stores', $stores_before_propagation + [
+    $retry_store => ['store_url' => $retry_store, 'status' => 'active'],
+]);
+WC_Multi_Store_Settings::clear_static_cache();
+
+$queue_table = $wpdb->prefix . WC_Multi_Store_Queue_Table::TABLE_NAME;
+$log_table = $wpdb->prefix . WC_Multi_Store_Webhook_Logger::TABLE_NAME;
+$queued_events = static fn (): int => (int) $wpdb->get_var(
+    "SELECT COUNT(*) FROM {$log_table} WHERE remote_order_id = 503 AND log_type = 'stock_sync_queued'"
+);
+$queue_row = static fn (string $store): ?array => $wpdb->get_row($wpdb->prepare(
+    "SELECT id, source FROM {$queue_table} WHERE product_id = %d AND store_url = %s AND status = 'pending'",
+    $product->get_id(),
+    $store
+), ARRAY_A);
+$failed_lock = 'wc_mss_enqueue_' . md5($product->get_id() . '|' . $retry_store);
+$reject_enqueue = static fn (string $sql): string =>
+    str_contains($sql, 'GET_LOCK') && str_contains($sql, $failed_lock) ? 'SELECT 0' : $sql;
+
+add_filter('query', $reject_enqueue);
+try {
+    $partial = $deliver(503, 'http://target');
+    mss_security_check($partial->get_status() === 202 && !empty($partial->get_data()['propagation_pending']), 'Partial propagation was reported as complete');
+    mss_security_check((int) wc_get_product($product->get_id())->get_stock_quantity() === $stock_before_propagation - 3, 'Order did not deduct stock exactly once');
+    $accepted = $queue_row('http://target');
+    mss_security_check($accepted !== null && $queue_row($retry_store) === null, 'Expected exactly one successful store enqueue');
+    mss_security_check($queued_events() === 1, 'Expected only the accepted queue request in the webhook log');
+} finally {
+    remove_filter('query', $reject_enqueue);
+}
+
+$accepted_lock = 'wc_mss_enqueue_' . md5($product->get_id() . '|http://target');
+$accepted_attempts = 0;
+$track_accepted_enqueue = static function (string $sql) use ($accepted_lock, &$accepted_attempts): string {
+    if (str_contains($sql, 'GET_LOCK') && str_contains($sql, $accepted_lock)) {
+        $accepted_attempts++;
+    }
+    return $sql;
+};
+add_filter('query', $track_accepted_enqueue);
+try {
+    $recovered = $deliver(503, 'http://target', 'completed');
+    mss_security_check($recovered->get_status() === 200, 'Duplicate did not recover pending propagation');
+    mss_security_check((int) wc_get_product($product->get_id())->get_stock_quantity() === $stock_before_propagation - 3, 'Retry deducted stock a second time');
+    mss_security_check($accepted_attempts === 0 && $queue_row('http://target') === $accepted, 'Retry repeated an already accepted store enqueue');
+    mss_security_check($queue_row($retry_store) !== null, 'Retry did not enqueue the previously failed store');
+    mss_security_check($queued_events() === 2, 'Expected one more queue event after the retry');
+    $completed = $deliver(503, 'http://target');
+    mss_security_check($completed->get_status() === 200 && !empty($completed->get_data()['duplicate']), 'Recovered receipt was not marked complete');
+} finally {
+    remove_filter('query', $track_accepted_enqueue);
+    update_option('wc_multi_store_sync_stores', $stores_before_propagation);
+    WC_Multi_Store_Settings::clear_static_cache();
+}
+WP_CLI::success('webhook: partial queue failure recovered without deducting stock twice');

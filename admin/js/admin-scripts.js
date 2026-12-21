@@ -435,6 +435,7 @@
                             "<option value=\"order_received\">" + escapeHtml(__("Order received", 'multi-store-sync-for-woocommerce')) + "</option>" +
                             "<option value=\"stock_deducted\">" + escapeHtml(__("Stock deducted", 'multi-store-sync-for-woocommerce')) + "</option>" +
                             "<option value=\"stock_synced\">" + escapeHtml(__("Stock synced", 'multi-store-sync-for-woocommerce')) + "</option>" +
+                            "<option value=\"stock_sync_queued\">" + escapeHtml(__("Stock sync queued", 'multi-store-sync-for-woocommerce')) + "</option>" +
                             "<option value=\"auth_failed\">" + escapeHtml(__("Authentication failed", 'multi-store-sync-for-woocommerce')) + "</option>" +
                             "<option value=\"validation_error\">" + escapeHtml(__("Validation error", 'multi-store-sync-for-woocommerce')) + "</option>" +
                             "<option value=\"product_not_found\">" + escapeHtml(__("Product not found", 'multi-store-sync-for-woocommerce')) + "</option>" +

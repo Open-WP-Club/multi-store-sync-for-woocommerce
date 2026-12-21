@@ -232,6 +232,43 @@ class WC_Multi_Store_Queue_Manager {
             return 0;
         }
 
+        return $this->queue_single_product($product_id, $trigger, $priority, $sync_type_override, $stores)['added'];
+    }
+
+    /**
+     * Queue the latest stock for eligible stores. A null target list means
+     * the initial pass.
+     *
+     * @param list<string>|null $stores_pending
+     * @return array{added: int, failed: list<string>}
+     */
+    public function queue_webhook_stock_propagation(int $product_id, ?array $stores_pending = null): array {
+        $stores = WC_Multi_Store_Settings::get_active_stores();
+        $waiting = [];
+        if ($stores_pending !== null) {
+            $target_keys = array_fill_keys($stores_pending, true);
+            $stores = array_intersect_key($stores, $target_keys);
+            // Keep temporarily inactive targets outstanding. Removed stores
+            // are no longer part of the sync configuration.
+            $configured = WC_Multi_Store_Settings::get_stores();
+            $waiting = array_keys(array_diff_key(array_intersect_key($configured, $target_keys), $stores));
+        }
+
+        if ($stores === []) {
+            return ['added' => 0, 'failed' => $waiting];
+        }
+
+        $result = $this->queue_single_product($product_id, 'webhook_stock_change', self::PRIORITY_CRITICAL, null, $stores);
+        $result['failed'] = array_merge($waiting, $result['failed']);
+        return $result;
+    }
+
+    /**
+     * Resolve a single product's sync type and exclusion terms before enqueue.
+     *
+     * @return array{added: int, failed: list<string>}
+     */
+    private function queue_single_product(int $product_id, string $trigger, int $priority, ?string $sync_type_override, array $stores): array {
         // Variations don't have direct category assignments in wp_term_relationships;
         // use the parent product's terms so the exclusion check works correctly.
         // get_post_type()/wp_get_post_parent_id() hit WP's post cache (already warm
@@ -276,10 +313,11 @@ class WC_Multi_Store_Queue_Manager {
      * @param int    $priority
      * @param string $trigger
      * @param array  $stores Active stores (already fetched by the caller)
-     * @return int Number of queue items added for this product
+     * @return array{added: int, failed: list<string>}
      */
-    private function queue_product_to_stores(int $product_id, array $product_categories, array $product_tags, string $sync_type, int $priority, string $trigger, array $stores): int {
+    private function queue_product_to_stores(int $product_id, array $product_categories, array $product_tags, string $sync_type, int $priority, string $trigger, array $stores): array {
         $added = 0;
+        $failed = [];
         foreach ($stores as $store_url => $store_config) {
             // Check if product should be excluded for this store
             if (WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids($product_categories, $product_tags, $store_config)) {
@@ -296,6 +334,8 @@ class WC_Multi_Store_Queue_Manager {
 
             if ($result) {
                 $added++;
+            } else {
+                $failed[] = $store_url;
             }
         }
 
@@ -311,7 +351,7 @@ class WC_Multi_Store_Queue_Manager {
             ));
         }
 
-        return $added;
+        return ['added' => $added, 'failed' => $failed];
     }
 
     /**
@@ -449,7 +489,7 @@ class WC_Multi_Store_Queue_Manager {
                 $priority,
                 $trigger,
                 $stores
-            );
+            )['added'];
         }
 
         if ($added_count > 0) {

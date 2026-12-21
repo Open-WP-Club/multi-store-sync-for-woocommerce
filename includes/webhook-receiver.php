@@ -22,6 +22,10 @@ class WC_Multi_Store_Webhook_Receiver {
      */
     const int RATE_LIMIT_WINDOW = 60;
 
+    private const string RECEIPT_PREFIX = 'wc_mss_wh_order_';
+    private const string PROPAGATION_PREFIX = 'wc_mss_wh_stock_pending_';
+    private const string PROPAGATION_CURSOR = 'wc_mss_wh_stock_cursor';
+
     /**
      * Flag to indicate webhook processing is in progress.
      * Used instead of define() so it can be reset after each webhook.
@@ -35,6 +39,7 @@ class WC_Multi_Store_Webhook_Receiver {
      */
     public function __construct() {
         add_action('rest_api_init', $this->register_routes(...));
+        add_action(WC_Multi_Store_Action_Scheduler_Manager::ACTION_HOOK_QUEUE, $this->retry_stock_propagation(...), 5);
     }
 
     /**
@@ -384,7 +389,8 @@ class WC_Multi_Store_Webhook_Receiver {
         // stock writes. No TTL: pending claims after crashes need manual stock
         // reconciliation before an operator removes them to allow a safe retry.
         $store_url = untrailingslashit($store_url);
-        $claim_key = 'wc_mss_wh_order_' . md5($store_url . '|' . $order_id);
+        $order_key = md5($store_url . '|' . $order_id);
+        $claim_key = self::RECEIPT_PREFIX . $order_key;
         $dedup_key = 'wc_mss_wh_seen_' . md5($store_url . '|' . $order_id . '|' . $order_status);
         global $wpdb;
         // INSERT IGNORE never updates an existing receipt; add_option() uses an
@@ -398,6 +404,18 @@ class WC_Multi_Store_Webhook_Receiver {
         wp_cache_delete($claim_key, 'options');
         wp_cache_delete('notoptions', 'options');
         if ($claimed !== 1) {
+            $claim = get_option($claim_key, []);
+            if (is_array($claim) && ($claim['state'] ?? '') === 'completed') {
+                return $this->duplicate_order_response($order_id);
+            }
+            $propagated = $this->process_propagation_job($order_key);
+            if ($propagated === true) {
+                return $this->duplicate_order_response($order_id);
+            }
+            if ($propagated === false) {
+                return $this->pending_propagation_response(['order_id' => $order_id, 'duplicate' => true]);
+            }
+            wp_cache_delete($claim_key, 'options');
             $claim = get_option($claim_key, []);
             if (is_array($claim) && ($claim['state'] ?? '') === 'completed') {
                 return $this->duplicate_order_response($order_id);
@@ -464,16 +482,46 @@ class WC_Multi_Store_Webhook_Receiver {
         }
 
         WC_Multi_Store_Logger::write(sprintf(
-            'Order webhook completed: Order #%d from %s - %d products processed (took %dms)',
+            'Order webhook deduction finished: Order #%d from %s - %d products processed (took %dms)',
             $order_id,
             $store_url,
             $result['products_processed'],
             $duration
         ));
 
+        if (!empty($result['deducted_products'])) {
+            $products = [];
+            foreach ($result['deducted_products'] as $deducted) {
+                $products[(int) $deducted['product_id']] = null;
+            }
+
+            // Persist the work before any queue write. Retries only enqueue
+            // absolute stock updates and never re-enter order deduction.
+            if (!update_option(self::PROPAGATION_PREFIX . $order_key, [
+                'products' => $products,
+                'product_data' => array_column($result['deducted_products'], null, 'product_id'),
+                'order_id' => $order_id,
+                'store_url' => $store_url,
+                'dedup_key' => $dedup_key,
+                'deductions_uncertain' => $result['deductions_uncertain'],
+            ], false)) {
+                WC_Multi_Store_Logger::write('Could not persist webhook stock propagation for order ' . $order_id, 'error');
+                return new WP_Error(
+                    'stock_propagation_not_saved',
+                    __('Stock was deducted, but propagation needs reconciliation.', 'multi-store-sync-for-woocommerce'),
+                    ['status' => 503]
+                );
+            }
+
+            // A recurring worker may already have completed and removed the job.
+            return $this->process_propagation_job($order_key) !== false
+                ? new WP_REST_Response($result, 200)
+                : $this->pending_propagation_response($result);
+        }
+
         // Mark the order as handled unless every line failed. A retry is only safe when nothing
         // was deducted; after a partial success it would deduct the successful lines again.
-        if ($result['products_processed'] > 0 || $result['products_failed'] === 0 || !empty($result['deductions_uncertain'])) {
+        if ($result['products_failed'] === 0 || !empty($result['deductions_uncertain'])) {
             update_option($claim_key, ['state' => 'completed', 'deductions_uncertain' => !empty($result['deductions_uncertain'])], false);
             set_transient($dedup_key, 1, HOUR_IN_SECONDS);
         } else {
@@ -566,11 +614,6 @@ class WC_Multi_Store_Webhook_Receiver {
                     'new_stock' => $deduction_result['new_stock'],
                 ];
             }
-        }
-
-        // If we successfully deducted stock, sync to all remote stores
-        if (!empty($deducted_products)) {
-            $this->sync_stock_to_stores($deducted_products, $store_url);
         }
 
         $result = [
@@ -731,42 +774,144 @@ class WC_Multi_Store_Webhook_Receiver {
         ];
     }
 
+    private function pending_propagation_response(array $result): WP_REST_Response {
+        $result['success'] = false;
+        $result['propagation_pending'] = true;
+        $result['message'] = __('Stock propagation is queued for retry.', 'multi-store-sync-for-woocommerce');
+        return new WP_REST_Response($result, 202);
+    }
+
     /**
-     * Sync stock to all remote stores after deduction
-     *
-     * @param array $products Products that had stock deducted
-     * @param string $originating_store The store that triggered the webhook
-     * @return void
+     * Recover persisted propagation before the existing recurring queue run.
      */
-    private function sync_stock_to_stores(array $products, string $originating_store): void {
-        foreach ($products as $product_data) {
-            $product_id = $product_data['product_id'];
-
-            // Add to queue with HIGH priority (1) for immediate processing
-            // Master store must sync quickly to prevent race conditions
-            WC_MSS()->queue_manager->add_product(
-                $product_id,
-                'webhook_stock_change',
-                1 // Highest priority - master store updates must propagate immediately
-            );
-
-            WC_Multi_Store_Logger::write(sprintf(
-                'Queued stock sync for product #%d (SKU: %s) to all stores with HIGH priority (master sync)',
-                $product_id,
-                $product_data['sku']
-            ));
-
-            // Log sync queued
-            WC_Multi_Store_Webhook_Logger::log_stock_synced(
-                $product_id,
-                $product_data['sku'],
-                $product_data['new_stock'],
-                $originating_store
-            );
+    public function retry_stock_propagation(): void {
+        if (empty(WC_Multi_Store_Settings::get_settings()['enabled'])) {
+            return;
         }
 
-        // High priority queue items will be processed on next cron run (every 5 minutes)
-        // Using priority 1 ensures master store updates are synced before other changes
+        global $wpdb;
+        $cursor = (int) get_option(self::PROPAGATION_CURSOR, 0);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Scan durable jobs in the WordPress options table; retries can change the set between runs.
+        $jobs = $wpdb->get_results($wpdb->prepare(
+            "SELECT option_id, option_name FROM {$wpdb->options}
+             WHERE option_name LIKE %s AND option_id > %d ORDER BY option_id LIMIT 10",
+            $wpdb->esc_like(self::PROPAGATION_PREFIX) . '%',
+            $cursor
+        ), ARRAY_A);
+        if (!is_array($jobs)) {
+            return;
+        }
+
+        // Rotate through outstanding jobs so a persistently failing store
+        // does not prevent newer orders from propagating.
+        $next_cursor = $cursor;
+        $deadline = microtime(true) + 10;
+        $visited = 0;
+        foreach ($jobs as $job) {
+            if (microtime(true) >= $deadline) {
+                break;
+            }
+            $this->process_propagation_job(substr($job['option_name'], strlen(self::PROPAGATION_PREFIX)), $deadline);
+            $next_cursor = (int) $job['option_id'];
+            $visited++;
+        }
+
+        $next_cursor = $visited === count($jobs) && $visited < 10 ? 0 : $next_cursor;
+        if ($next_cursor !== $cursor) {
+            update_option(self::PROPAGATION_CURSOR, $next_cursor, false);
+        }
+    }
+
+    /**
+     * Resume an order's propagation without reading or changing its stock.
+     *
+     * @return bool|null True when queued, false when work remains, null if no job exists.
+     */
+    private function process_propagation_job(string $order_key, float $deadline = INF): ?bool {
+        global $wpdb;
+        $job_key = self::PROPAGATION_PREFIX . $order_key;
+        $claim_key = self::RECEIPT_PREFIX . $order_key;
+        $lock = 'wc_mss_wh_prop_' . md5($wpdb->options . '|' . $order_key);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize recovery of the same job across workers and webhook duplicates.
+        if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock)) !== 1) {
+            return false;
+        }
+
+        try {
+            // The caller may have cached the initial job before another
+            // worker made progress. Reload it while holding the job lock.
+            wp_cache_delete($job_key, 'options');
+            wp_cache_delete('notoptions', 'options');
+            $job = get_option($job_key, null);
+            if (!is_array($job)) {
+                return null;
+            }
+
+            $pending = $job['products'];
+            foreach ($job['products'] as $product_id => $stores_pending) {
+                if (microtime(true) >= $deadline) {
+                    break;
+                }
+                try {
+                    $queued = WC_MSS()->queue_manager->queue_webhook_stock_propagation((int) $product_id, $stores_pending);
+                    $remaining = $queued['failed'];
+                    if ($remaining === []) {
+                        unset($pending[$product_id]);
+                    } else {
+                        $pending[$product_id] = $remaining;
+                    }
+                    if ($queued['added'] > 0) {
+                        $product_data = $job['product_data'][$product_id] ?? [];
+                        WC_Multi_Store_Webhook_Logger::log(WC_Multi_Store_Webhook_Log_Type::STOCK_SYNC_QUEUED->value, [
+                            'product_id' => $product_id,
+                            'product_sku' => $product_data['sku'] ?? null,
+                            'new_stock' => $product_data['new_stock'] ?? null,
+                            'remote_order_id' => $job['order_id'] ?? null,
+                            'store_url' => $job['store_url'] ?? null,
+                            'change_reason' => sprintf(
+                                /* translators: %d: number of stores with accepted stock sync queue requests. */
+                                __('Stock sync queued for %d store(s).', 'multi-store-sync-for-woocommerce'),
+                                $queued['added']
+                            ),
+                        ]);
+                    }
+                } catch (\Throwable $e) {
+                    WC_Multi_Store_Logger::write(sprintf(
+                        'Could not enqueue webhook stock for product %d: %s',
+                        $product_id,
+                        WC_Multi_Store_API_Client::sanitize_error_message($e->getMessage())
+                    ), 'warning');
+                }
+            }
+
+            if ($pending !== $job['products']) {
+                $job['products'] = $pending;
+                if (!update_option($job_key, $job, false)) {
+                    return false;
+                }
+            }
+            if ($pending !== []) {
+                return false;
+            }
+
+            $receipt = ['state' => 'completed', 'deductions_uncertain' => $job['deductions_uncertain']];
+            if (!update_option($claim_key, $receipt, false) && get_option($claim_key) !== $receipt) {
+                return false;
+            }
+
+            set_transient($job['dedup_key'], 1, HOUR_IN_SECONDS);
+            delete_option($job_key);
+            return true;
+        } catch (\Throwable $e) {
+            WC_Multi_Store_Logger::write(
+                'Webhook stock propagation interrupted: ' . WC_Multi_Store_API_Client::sanitize_error_message($e->getMessage()),
+                'error'
+            );
+            return false;
+        } finally {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the connection-scoped recovery lock.
+            $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+        }
     }
 
     /**

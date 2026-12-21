@@ -212,16 +212,10 @@ class WebhookReceiverTest extends WC_Multi_Store_TestCase
         $this->assertTrue($method->isPrivate());
     }
 
-    /**
-     * Test private sync_stock_to_stores method exists
-     */
-    public function test_sync_stock_to_stores_method_exists(): void
+    public function test_retry_stock_propagation_is_a_public_queue_callback(): void
     {
-        $reflection = new ReflectionClass('WC_Multi_Store_Webhook_Receiver');
-        $this->assertTrue($reflection->hasMethod('sync_stock_to_stores'));
-
-        $method = $reflection->getMethod('sync_stock_to_stores');
-        $this->assertTrue($method->isPrivate());
+        $method = new ReflectionMethod(WC_Multi_Store_Webhook_Receiver::class, 'retry_stock_propagation');
+        $this->assertTrue($method->isPublic());
     }
 
     /**

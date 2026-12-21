@@ -13,6 +13,7 @@ enum WC_Multi_Store_Webhook_Log_Type: string {
     case ORDER_RECEIVED = 'order_received';
     case STOCK_DEDUCTED = 'stock_deducted';
     case STOCK_SYNCED = 'stock_synced';
+    case STOCK_SYNC_QUEUED = 'stock_sync_queued';
     case AUTH_FAILED = 'auth_failed';
     case VALIDATION_ERROR = 'validation_error';
     case PRODUCT_NOT_FOUND = 'product_not_found';
@@ -26,6 +27,7 @@ enum WC_Multi_Store_Webhook_Log_Type: string {
             self::ORDER_RECEIVED => __('Order received', 'multi-store-sync-for-woocommerce'),
             self::STOCK_DEDUCTED => __('Stock deducted', 'multi-store-sync-for-woocommerce'),
             self::STOCK_SYNCED => __('Stock synced', 'multi-store-sync-for-woocommerce'),
+            self::STOCK_SYNC_QUEUED => __('Stock sync queued', 'multi-store-sync-for-woocommerce'),
             self::AUTH_FAILED => __('Auth failed', 'multi-store-sync-for-woocommerce'),
             self::VALIDATION_ERROR => __('Validation error', 'multi-store-sync-for-woocommerce'),
             self::PRODUCT_NOT_FOUND => __('Product not found', 'multi-store-sync-for-woocommerce'),

@@ -1232,7 +1232,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         }
 
         // Check Action Scheduler is available
-        if (!function_exists('as_schedule_single_action')) {
+        if (!function_exists('as_schedule_single_action') || !function_exists('as_get_scheduled_actions')) {
             wp_send_json_error(['message' => __('Action Scheduler not available.', 'multi-store-sync-for-woocommerce')]);
             return;
         }
@@ -1259,27 +1259,30 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             return;
         }
 
-        // Cancel any existing force sync actions
-        as_unschedule_all_actions('wc_multi_store_sync_force_sync_batch', [], 'wc_multi_store_sync');
+        try {
+            $scheduled = WC_Multi_Store_Action_Scheduler_Manager::restart_force_sync();
+            if (!$scheduled) {
+                WC_Multi_Store_Logger::write('Force sync scheduling failed: Action Scheduler returned no action ID.', 'error');
+            }
+        } catch (\Throwable $e) {
+            WC_Multi_Store_Logger::write('Force sync scheduling failed: ' . $e->getMessage(), 'error');
+            $scheduled = false;
+        }
 
-        // Schedule the first batch to run immediately
-        as_schedule_single_action(
-            time(),
-            'wc_multi_store_sync_force_sync_batch',
-            ['page' => 1],
-            'wc_multi_store_sync'
-        );
+        if (!$scheduled) {
+            wp_send_json_error(['message' => __('Could not schedule force sync. Check the Logs tab and try again.', 'multi-store-sync-for-woocommerce')]);
+        }
 
         WC_Multi_Store_Logger::write(sprintf(
-            'Force sync scheduled: %d products will be queued in batches for sync to %d stores',
+            'Force sync scheduled: %d published products to check for sync to %d stores',
             $total_products,
             count($stores)
         ), 'info');
 
         wp_send_json_success([
             'message' => sprintf(
-                /* translators: %d: number of products queued for force sync. */
-                __('Force sync scheduled! %d products will be queued in batches. Check the Logs tab for progress.', 'multi-store-sync-for-woocommerce'),
+                /* translators: %d: number of published products to check for force sync. */
+                __('Force sync scheduled! %d products will be checked and eligible products queued. Check the Logs tab for progress.', 'multi-store-sync-for-woocommerce'),
                 $total_products
             )
         ]);
@@ -1289,7 +1292,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
      * Process force sync batch (called by Action Scheduler)
      * Processes 50 products per batch to reduce Action Scheduler overhead
      */
-    public static function process_force_sync_batch(int $page = 1): void {
+    public static function process_force_sync_batch(int $page = 1, int $examined = 0, int $accepted = 0): void {
         $batch_size = 50; // Process 50 products per Action Scheduler action
 
         $args = [
@@ -1308,46 +1311,42 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         $query = new WP_Query($args);
         $product_ids = $query->posts;
 
-        if (empty($product_ids)) {
-            WC_Multi_Store_Logger::write('Force sync complete: All batches processed', 'info');
+        $batch_count = count($product_ids);
+
+        if ($batch_count > 0) {
+            $examined += $batch_count;
+            $accepted += WC_MSS()->queue_manager->add_products($product_ids, 'force_sync', 1);
+        }
+
+        if ($batch_count === $batch_size) {
+            if (!WC_Multi_Store_Action_Scheduler_Manager::schedule_force_sync_batch($page + 1, $examined, $accepted)) {
+                $message = sprintf(
+                    'Could not schedule page %d after examining %d products and accepting %d queue requests.',
+                    $page + 1,
+                    $examined,
+                    $accepted
+                );
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Action Scheduler catches the exception and records the failed action.
+                throw new \RuntimeException($message);
+            }
+
+            // Log progress on the first batch and every 10 batches after that.
+            if ($page === 1 || $page % 10 === 0) {
+                WC_Multi_Store_Logger::write(sprintf(
+                    'Force sync progress (batch %d): %d products examined, %d product-store queue requests accepted',
+                    $page,
+                    $examined,
+                    $accepted
+                ), 'info');
+            }
             return;
         }
 
-        // Queue products
-        $queued = 0;
-        if (class_exists('WC_Multi_Store_Queue_Manager')) {
-            foreach ($product_ids as $product_id) {
-                WC_MSS()->queue_manager->add_product($product_id, 'force_sync', 1);
-                $queued++;
-            }
-        }
-
-        // Calculate total products processed so far
-        $total_processed = (($page - 1) * $batch_size) + count($product_ids);
-
-        // Log progress every 10 batches (500 products) or on first batch
-        if ($page % 10 === 0 || $page === 1) {
-            WC_Multi_Store_Logger::write(sprintf(
-                'Force sync progress: ~%d products queued so far (batch %d)',
-                $total_processed,
-                $page
-            ), 'info');
-        }
-
-        // If we got a full batch, schedule the next one
-        if (count($product_ids) === $batch_size) {
-            as_schedule_single_action(
-                time(), // No delay - Action Scheduler handles throttling
-                'wc_multi_store_sync_force_sync_batch',
-                ['page' => $page + 1],
-                'wc_multi_store_sync'
-            );
-        } else {
-            WC_Multi_Store_Logger::write(sprintf(
-                'Force sync complete: %d products queued total',
-                $total_processed
-            ), 'info');
-        }
+        WC_Multi_Store_Logger::write(sprintf(
+            'Force sync queueing complete: %d products examined, %d product-store queue requests accepted',
+            $examined,
+            $accepted
+        ), $accepted > 0 ? 'info' : 'warning');
     }
 
     /**

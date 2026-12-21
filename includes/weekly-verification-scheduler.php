@@ -553,25 +553,6 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
             ];
         }
 
-        // Nothing holds the lock now, so any leftover async progress is genuinely
-        // dead and safe to reclaim.
-        if ($progress && ($progress['status'] ?? '') === 'running') {
-            // Stale verification detected, clear it
-            $last_activity = $progress['last_activity'] ?? strtotime($progress['started_at'] ?? 'now');
-            WC_Multi_Store_Logger::write(sprintf(
-                'Clearing stale async verification (no activity for %d minutes, processed %d/%d products)',
-                round((time() - $last_activity) / 60),
-                $progress['processed_products'] ?? 0,
-                $progress['total_products'] ?? 0
-            ), 'warning');
-            delete_transient(self::ASYNC_PROGRESS_TRANSIENT);
-
-            // Also cancel any pending batch actions
-            if (function_exists('as_unschedule_all_actions')) {
-                as_unschedule_all_actions(self::ASYNC_BATCH_HOOK, null, 'wc_multi_store_sync');
-            }
-        }
-
         // Check Action Scheduler availability
         if (!function_exists('as_schedule_single_action')) {
             WC_Multi_Store_Logger::write('Action Scheduler not available', 'error');
@@ -609,22 +590,13 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
 
         WC_Multi_Store_Logger::write(sprintf('Found %d products for verification', count($products)));
 
-        // Take the shared lock so run_verification() and this async run can never
-        // audit the catalog at the same time. Atomic: only one caller wins.
-        if (!self::acquire_verification_lock()) {
-            WC_Multi_Store_Logger::write('Verification already running, aborting');
-            return [
-                'success' => false,
-                'message' => __('Verification is already running.', 'multi-store-sync-for-woocommerce'),
-            ];
-        }
-
         // Get batch size at start time (stays consistent throughout verification)
         $batch_size = self::get_async_batch_size();
 
         // Initialize progress tracking
         $progress_data = [
             'status' => 'running',
+            'run_id' => wp_generate_uuid4(),
             'started_at' => current_time('mysql'),
             'last_activity' => time(),
             'total_products' => count($products),
@@ -643,39 +615,62 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
             'details' => [],
         ];
 
+        // Take the shared lock so run_verification() and this async run can never
+        // audit the catalog at the same time. Atomic: only one caller wins.
+        if (!self::acquire_verification_lock()) {
+            WC_Multi_Store_Logger::write('Verification already running, aborting');
+            return [
+                'success' => false,
+                'message' => __('Verification is already running.', 'multi-store-sync-for-woocommerce'),
+            ];
+        }
+
         try {
+            // Reclaim stale progress under the new lock before scheduling this run.
+            if ($progress && ($progress['status'] ?? '') === 'running') {
+                // Stale verification detected, clear it
+                $last_activity = $progress['last_activity'] ?? strtotime($progress['started_at'] ?? 'now');
+                WC_Multi_Store_Logger::write(sprintf(
+                    'Clearing stale async verification (no activity for %d minutes, processed %d/%d products)',
+                    round((time() - $last_activity) / 60),
+                    $progress['processed_products'] ?? 0,
+                    $progress['total_products'] ?? 0
+                ), 'warning');
+                delete_transient(self::ASYNC_PROGRESS_TRANSIENT);
+
+                // Also cancel any pending batch actions
+                if (function_exists('as_unschedule_all_actions')) {
+                    as_unschedule_all_actions(self::ASYNC_BATCH_HOOK, null, 'wc_multi_store_sync');
+                }
+            }
+
             // The product IDs live in their own option (written once) so the
             // per-batch progress updates below stay small.
             update_option(self::ASYNC_PRODUCTS_OPTION, $products, false);
 
             set_transient(self::ASYNC_PROGRESS_TRANSIENT, $progress_data, HOUR_IN_SECONDS);
 
-            WC_Multi_Store_Logger::write(sprintf(
-                'Async verification scheduled: %d products in %d batches (batch size: %d)',
-                count($products),
-                $progress_data['total_batches'],
-                $batch_size
-            ));
-
-            // Schedule first batch immediately
-            // Use positional array for Action Scheduler compatibility
-            $action_id = as_schedule_single_action(
-                time(),
-                self::ASYNC_BATCH_HOOK,
-                [0], // batch number as positional argument
-                'wc_multi_store_sync'
-            );
-
-            WC_Multi_Store_Logger::write(sprintf(
-                'Scheduled async verification batch action (ID: %s)',
-                $action_id ?: 'unknown'
-            ));
+            $action_id = self::schedule_async_batch(0, $progress_data);
         } catch (\Throwable $e) {
-            self::release_verification_lock();
-            delete_option(self::ASYNC_PRODUCTS_OPTION);
-            delete_transient(self::ASYNC_PROGRESS_TRANSIENT);
+            self::discard_async_start();
             throw $e;
         }
+
+        if ($action_id === 0) {
+            self::discard_async_start();
+            return [
+                'success' => false,
+                'message' => __('Could not schedule verification. Please try again.', 'multi-store-sync-for-woocommerce'),
+            ];
+        }
+
+        WC_Multi_Store_Logger::write(sprintf(
+            'Async verification scheduled: %d products in %d batches (batch size: %d, first action: %d)',
+            count($products),
+            $progress_data['total_batches'],
+            $batch_size,
+            $action_id
+        ));
 
         return [
             'success' => true,
@@ -690,19 +685,50 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
         ];
     }
 
+    private static function discard_async_start(): void {
+        delete_option(self::ASYNC_PRODUCTS_OPTION);
+        delete_transient(self::ASYNC_PROGRESS_TRANSIENT);
+        self::release_verification_lock();
+    }
+
+    private static function schedule_async_batch(int $batch_number, array $progress): int {
+        // Legacy scheduled runs carried only the batch number.
+        $args = isset($progress['run_id']) ? [$batch_number, $progress['run_id']] : [$batch_number];
+        try {
+            $action_id = as_schedule_single_action(time(), self::ASYNC_BATCH_HOOK, $args, 'wc_multi_store_sync');
+        } catch (\Throwable $e) {
+            WC_Multi_Store_Logger::write(sprintf('Could not schedule async verification batch %d: %s', $batch_number, $e->getMessage()), 'error');
+            return 0;
+        }
+
+        if (!$action_id) {
+            WC_Multi_Store_Logger::write(sprintf('Could not schedule async verification batch %d', $batch_number), 'error');
+            return 0;
+        }
+
+        return $action_id;
+    }
+
+    private static function is_current_async_batch(array $progress, int $batch_number, ?string $run_id): bool {
+        return ($progress['status'] ?? '') === 'running'
+            && ($progress['run_id'] ?? null) === $run_id
+            && (!isset($progress['current_batch']) || (int) $progress['current_batch'] === $batch_number);
+    }
+
     /**
      * Process a single batch of verification (called by Action Scheduler)
      *
      * @param int $batch_number Current batch number (0-indexed)
+     * @param string|null $run_id Identity carried by newer batch actions.
      */
-    public static function process_verification_batch(int $batch_number): void {
+    public static function process_verification_batch(int $batch_number, ?string $run_id = null): void {
         WC_Multi_Store_Logger::write(sprintf('process_verification_batch called with batch_number: %d', $batch_number));
 
         $progress = get_transient(self::ASYNC_PROGRESS_TRANSIENT);
 
-        if (!$progress || $progress['status'] !== 'running') {
+        if (!$progress || !self::is_current_async_batch($progress, $batch_number, $run_id)) {
             WC_Multi_Store_Logger::write(sprintf(
-                'Async verification batch skipped: no active verification (progress: %s, status: %s)',
+                'Async verification batch skipped: no matching active verification (progress: %s, status: %s)',
                 $progress ? 'exists' : 'null',
                 $progress ? ($progress['status'] ?? 'unknown') : 'N/A'
             ));
@@ -762,29 +788,13 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
             }
         }
 
-        $progress['current_batch'] = $batch_number + 1;
-        $progress['last_activity'] = time(); // Update activity timestamp
-
-        // Legacy runs carry the product-ID list in the progress payload — it
-        // must never be written back (per-batch updates stay small).
-        unset($progress['product_ids']);
-
-        // Save progress with extended expiry
-        set_transient(self::ASYNC_PROGRESS_TRANSIENT, $progress, 2 * HOUR_IN_SECONDS);
-
-        // Schedule next batch if there are more products
-        $next_batch = $batch_number + 1;
-        if ($next_batch < $progress['total_batches']) {
-            as_schedule_single_action(
-                time(),
-                self::ASYNC_BATCH_HOOK,
-                [$next_batch], // batch number as positional argument
-                'wc_multi_store_sync'
-            );
-        } else {
-            // All batches done, finalize
-            self::finalize_async_verification();
+        // Discard the batch if the visible progress was cancelled or replaced during remote reads.
+        $current_progress = get_transient(self::ASYNC_PROGRESS_TRANSIENT);
+        if (!$current_progress || !self::is_current_async_batch($current_progress, $batch_number, $run_id)) {
+            return;
         }
+
+        self::advance_async_verification($progress, $batch_number + 1);
     }
 
     /**
@@ -794,16 +804,15 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
      * a whole multi-batch run. The failed batch's products stay unverified.
      *
      * @param int $batch_number Batch number (0-indexed) that failed
+     * @param string|null $run_id Identity carried by newer batch actions.
      */
-    public static function continue_after_failed_batch(int $batch_number): void {
+    public static function continue_after_failed_batch(int $batch_number, ?string $run_id = null): void {
         $progress = get_transient(self::ASYNC_PROGRESS_TRANSIENT);
 
-        if (!$progress || ($progress['status'] ?? '') !== 'running') {
+        if (!$progress || !self::is_current_async_batch($progress, $batch_number, $run_id)) {
             return;
         }
 
-        $progress['current_batch'] = $batch_number + 1;
-        $progress['last_activity'] = time();
         $progress['failed_batches'] = array_values(array_unique([
             ...($progress['failed_batches'] ?? []),
             $batch_number,
@@ -814,38 +823,74 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
                 update_option(self::ASYNC_PRODUCTS_OPTION, $progress['product_ids'], false);
             }
         }
-        unset($progress['product_ids']); // Never rewrite the product-ID list (see process_verification_batch).
+        self::advance_async_verification($progress, $batch_number + 1);
+    }
+
+    private static function advance_async_verification(array $progress, int $next_batch): void {
+        $progress['current_batch'] = $next_batch;
+        $progress['last_activity'] = time();
+        unset($progress['product_ids']); // Keep the product snapshot out of per-batch writes.
         set_transient(self::ASYNC_PROGRESS_TRANSIENT, $progress, 2 * HOUR_IN_SECONDS);
 
-        $next_batch = $batch_number + 1;
-        if ($next_batch < (int) ($progress['total_batches'] ?? 0)) {
-            as_schedule_single_action(
-                time(),
-                self::ASYNC_BATCH_HOOK,
-                [$next_batch], // batch number as positional argument
-                'wc_multi_store_sync'
-            );
-        } else {
-            // The failed batch was the last one — still produce the report.
+        $total_batches = (int) ($progress['total_batches'] ?? 0);
+        if ($next_batch >= $total_batches) {
             self::finalize_async_verification();
+        } elseif (self::schedule_async_batch($next_batch, $progress) === 0) {
+            $current_progress = get_transient(self::ASYNC_PROGRESS_TRANSIENT);
+            if (!$current_progress || !self::is_current_async_batch($current_progress, $next_batch, $progress['run_id'] ?? null)) {
+                return;
+            }
+
+            $progress['failed_batches'] = [
+                ...($progress['failed_batches'] ?? []),
+                ...range($next_batch, $total_batches - 1),
+            ];
+            self::finalize_async_verification($progress);
         }
+    }
+
+    private static function store_terminal_async_progress(array $progress): void {
+        if (isset($progress['run_id'])) {
+            $current_progress = get_transient(self::ASYNC_PROGRESS_TRANSIENT);
+            if (!$current_progress || ($current_progress['run_id'] ?? null) !== $progress['run_id'] || ($current_progress['status'] ?? '') !== 'running') {
+                return;
+            }
+        }
+
+        set_transient(self::ASYNC_PROGRESS_TRANSIENT, $progress, 5 * MINUTE_IN_SECONDS);
+        delete_option(self::ASYNC_PRODUCTS_OPTION);
+        self::release_verification_lock();
     }
 
     /**
      * Finalize async verification and save report
      */
-    private static function finalize_async_verification(): void {
-        $progress = get_transient(self::ASYNC_PROGRESS_TRANSIENT);
+    private static function finalize_async_verification(?array $incomplete_progress = null): void {
+        $progress = $incomplete_progress ?? get_transient(self::ASYNC_PROGRESS_TRANSIENT);
 
         if (!$progress) {
             return;
         }
 
+        $progress['status'] = empty($progress['failed_batches']) ? 'completed' : 'partial';
+        $progress['completed_at'] = current_time('mysql');
+        try {
+            self::save_async_verification_report($progress, $incomplete_progress === null);
+        } catch (\Throwable $e) {
+            $progress['status'] = 'partial';
+            WC_Multi_Store_Logger::write(sprintf('Could not finish the verification report: %s', $e->getMessage()), 'error');
+        } finally {
+            self::store_terminal_async_progress($progress);
+        }
+    }
+
+    private static function save_async_verification_report(array $progress, bool $scan_ghosts): void {
         $settings = self::get_settings();
 
         // Ghost product reverse scan (done once at finalization, not per batch)
-        $active_stores = WC_Multi_Store_Settings::get_active_stores();
-        $ghost_results = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::scan_ghost_products($active_stores, $settings);
+        $ghost_results = $scan_ghosts
+            ? WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::scan_ghost_products(WC_Multi_Store_Settings::get_active_stores(), $settings)
+            : [];
         $ghost_details = [];
         foreach ($ghost_results as $ghost) {
             $ghost_details[] = WC_Multi_Store_Weekly_Verification_Comparator::build_ghost_product_detail($ghost);
@@ -854,7 +899,7 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
         // Create final report
         $report = [
             'started_at' => $progress['started_at'],
-            'completed_at' => current_time('mysql'),
+            'completed_at' => $progress['completed_at'],
             'products_checked' => $progress['processed_products'],
             'stores_checked' => $progress['stores_checked'],
             'discrepancies_found' => $progress['discrepancies_found'] + count($ghost_results),
@@ -866,7 +911,7 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
             'category_mismatches' => $progress['category_mismatches'] ?? 0,
             'field_mismatches' => $progress['field_mismatches'] ?? 0,
             'details' => [...$progress['details'], ...$ghost_details],
-            'status' => empty($progress['failed_batches']) ? 'completed' : 'partial',
+            'status' => $progress['status'],
             // Batch numbers (0-indexed) whose products stayed unverified; persisted
             // with the report (report_data) so the reports screen and the email can
             // say how much of the catalog a 'partial' run actually covered.
@@ -881,8 +926,9 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
         // Clear API client pool to free memory
         WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::clear_api_client_pool();
 
-        // Save report to database
-        WC_Multi_Store_Weekly_Verification_Report_Repository::save_report($report);
+        if (!WC_Multi_Store_Weekly_Verification_Report_Repository::save_report($report)) {
+            throw new \RuntimeException('Could not save the verification report.');
+        }
 
         WC_Multi_Store_Logger::write(sprintf(
             'Async verification %s: %d products checked, %d discrepancies found in %d seconds%s',
@@ -912,17 +958,6 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
                 self::auto_correct_discrepancies($report);
             }
         }
-
-        // Note: We no longer clear term cache here as it causes "No cache yet" in System Health UI
-        // The term cache is cleared by daily maintenance instead, which allows time for re-population
-        // during normal sync operations before the next maintenance run
-
-        // Update progress to completed
-        $progress['status'] = $report['status'];
-        $progress['completed_at'] = $report['completed_at'];
-        delete_option(self::ASYNC_PRODUCTS_OPTION);
-        self::release_verification_lock();
-        set_transient(self::ASYNC_PROGRESS_TRANSIENT, $progress, 5 * MINUTE_IN_SECONDS);
     }
 
     /**
@@ -955,9 +990,7 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
         // Update progress to cancelled
         $progress['status'] = 'cancelled';
         $progress['cancelled_at'] = current_time('mysql');
-        delete_option(self::ASYNC_PRODUCTS_OPTION);
-        self::release_verification_lock();
-        set_transient(self::ASYNC_PROGRESS_TRANSIENT, $progress, 5 * MINUTE_IN_SECONDS);
+        self::store_terminal_async_progress($progress);
 
         WC_Multi_Store_Logger::write('Async verification cancelled by user');
 
