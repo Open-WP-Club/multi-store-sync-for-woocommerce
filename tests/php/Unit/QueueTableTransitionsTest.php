@@ -359,6 +359,22 @@ class QueueTableTransitionsTest extends WC_Multi_Store_TestCase
         $this->assertSame([], $this->callsOf('insert'));
     }
 
+    public function test_deletion_with_different_audit_id_gets_a_distinct_queue_item(): void
+    {
+        $this->fakeDb();
+        $previous_delete = ['id' => 31, 'status' => 'pending', 'extra_data' => '{"audit_id":41}'];
+        $this->responders['get_row'] = static fn() => $previous_delete;
+        $this->responders['get_results'] = static fn() => [$previous_delete];
+
+        $id = WC_Multi_Store_Queue_Table::add(
+            7, 'https://a.test', 'delete_product', 2, 'product_delete', null, 'SKU-7', ['audit_id' => 42]
+        );
+
+        $this->assertSame(100, $id);
+        $this->assertSame('{"audit_id":42}', $this->callsOf('insert')[0]['data']['extra_data']);
+        $this->assertSame([], $this->callsOf('update'));
+    }
+
     public function test_new_operation_while_previous_is_processing_inserts_fresh_pending_row(): void
     {
         $this->fakeDb();
@@ -421,9 +437,9 @@ class QueueTableTransitionsTest extends WC_Multi_Store_TestCase
         $this->assertCount(1, $updates);
         $this->assertSame('wp_wc_mss_queue', $updates[0]['table']);
         $this->assertSame($expectedUpdate, $updates[0]['data']);
-        $this->assertSame(['id' => 77], $updates[0]['where']);
+        $this->assertSame(['id' => 77, 'status' => 'pending'], $updates[0]['where']);
         $this->assertSame(count($expectedUpdate), count($updates[0]['format']), 'One format per updated column.');
-        $this->assertSame(['%d'], $updates[0]['where_format']);
+        $this->assertSame(['%d', '%s'], $updates[0]['where_format']);
     }
 
     public function test_insert_stores_schedule_and_null_extra_data(): void

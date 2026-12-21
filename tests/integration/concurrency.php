@@ -175,6 +175,51 @@ switch ($stage) {
         WP_CLI::success('separate-process rate limit verified: ' . $mode);
         break;
 
+    case 'queue-enqueue-overlap':
+        global $wpdb;
+        $queue_table = $wpdb->prefix . WC_Multi_Store_Queue_Table::TABLE_NAME;
+        $store_url = 'https://queue-concurrency.invalid';
+        $product_id = 700502;
+        $original = WC_Multi_Store_Queue_Table::add($product_id, $store_url, 'quantity');
+        mss_concurrency_check(is_int($original), 'Could not seed the queue race');
+
+        // Pause the enqueuer after it read the pending row and decided to widen it.
+        $pause_promotion = static function (string $sql) use ($barrier, $queue_table, $original): string {
+            if (!str_starts_with($sql, "UPDATE `{$queue_table}` SET `sync_type` = 'full_product'")) {
+                return $sql;
+            }
+            file_put_contents($barrier . '/queue-promotion', (string) $original);
+            $deadline = microtime(true) + 40;
+            do {
+                clearstatcache(true, $barrier . '/release-queue-promotion');
+                if (is_file($barrier . '/release-queue-promotion')) {
+                    return $sql;
+                }
+                usleep(100000);
+            } while (microtime(true) < $deadline);
+            throw new RuntimeException('Queue promotion barrier timed out');
+        };
+        add_filter('query', $pause_promotion);
+        $replacement = WC_Multi_Store_Queue_Table::add($product_id, $store_url, 'full_product');
+        remove_filter('query', $pause_promotion);
+
+        mss_concurrency_check(is_int($replacement) && $replacement !== $original, 'Enqueue merged work into a claimed row');
+        $pending_type = $wpdb->get_var($wpdb->prepare(
+            "SELECT sync_type FROM {$queue_table} WHERE id = %d AND status = 'pending'",
+            $replacement
+        ));
+        mss_concurrency_check($pending_type === 'full_product', 'Full synchronization was lost during concurrent claim');
+        WP_CLI::success('concurrent queue claim preserves the follow-up synchronization');
+        break;
+
+    case 'queue-claim-overlap':
+        $id = (int) file_get_contents($barrier . '/queue-promotion');
+        mss_concurrency_check($id > 0 && WC_Multi_Store_Queue_Table::mark_processing($id) === 1, 'Separate worker could not claim the pending row');
+        $claimed = WC_Multi_Store_Queue_Table::get_processing_item($id);
+        mss_concurrency_check(($claimed['sync_type'] ?? '') === 'quantity', 'Claim worker did not retain the original operation');
+        mss_concurrency_check(WC_Multi_Store_Queue_Table::mark_completed($id) === 1, 'Separate worker could not complete its row');
+        break;
+
     default:
         throw new RuntimeException('Unknown concurrency stage');
 }

@@ -448,6 +448,17 @@ class WC_Multi_Store_Hooks {
             'categories' => $terms_data['categories'] ?? [],
             'tags'       => $terms_data['tags'] ?? [],
         ];
+        if ($post_type === 'product' && self::get_setting('auto_sync_deletions', false)
+            && !self::is_bulk_edit_request() && !(defined('WP_IMPORTING') && WP_IMPORTING)) {
+            $stores = $this->get_stores_to_delete_from($post_id);
+            self::$pre_deletion_cache[$post_id]['stores'] = $stores;
+            if ($stores !== [] && class_exists('WC_Multi_Store_Deletion_Audit')) {
+                $product = wc_get_product($post_id);
+                if ($product) {
+                    self::$pre_deletion_cache[$post_id]['audit_snapshot'] = WC_Multi_Store_Deletion_Audit::capture_product_data($product);
+                }
+            }
+        }
     }
 
     /**
@@ -471,26 +482,23 @@ class WC_Multi_Store_Hooks {
             return;
         }
 
-        // Get stores to delete from (respecting selective deletion settings)
-        $stores_to_delete_from = $this->get_stores_to_delete_from($product_id);
+        // WordPress may have removed the post and selective-deletion metadata.
+        $pre_cached = self::$pre_deletion_cache[$product_id] ?? null;
+        unset(self::$pre_deletion_cache[$product_id]);
+        $stores_to_delete_from = $pre_cached['stores'] ?? $this->get_stores_to_delete_from($product_id);
 
         if (empty($stores_to_delete_from)) {
             return;
         }
 
-        // Create deletion audit log before product is removed from DB
-        $audit_id = null;
-        if (class_exists('WC_Multi_Store_Deletion_Audit')) {
-            $audit_id = WC_Multi_Store_Deletion_Audit::log_deletion(
+        $audit_id = class_exists('WC_Multi_Store_Deletion_Audit')
+            ? WC_Multi_Store_Deletion_Audit::log_deletion(
                 $product_id,
                 array_keys($stores_to_delete_from),
-                'manual'
-            );
-        }
-
-        // Use pre-cached SKU/terms if available (product row already deleted from DB at this point)
-        $pre_cached = self::$pre_deletion_cache[$product_id] ?? null;
-        unset(self::$pre_deletion_cache[$product_id]);
+                'manual',
+                $pre_cached['audit_snapshot'] ?? null
+            )
+            : false;
 
         // Queue product deletion - don't load product object
         // add_product_deletion uses optimized SQL queries to get SKU and terms
@@ -499,8 +507,8 @@ class WC_Multi_Store_Hooks {
             'product_delete',
             WC_Multi_Store_Queue_Manager::PRIORITY_HIGH,
             $stores_to_delete_from,
-            null,
-            $pre_cached
+            $audit_id ?: null,
+            $pre_cached === null ? null : array_intersect_key($pre_cached, array_flip(['sku', 'categories', 'tags']))
         );
 
         if (!$queued) {
@@ -508,11 +516,6 @@ class WC_Multi_Store_Hooks {
                 'Failed to queue product deletion for ID %d',
                 $product_id
             ), 'error');
-
-            // Mark audit as failed if queuing failed
-            if ($audit_id && class_exists('WC_Multi_Store_Deletion_Audit')) {
-                WC_Multi_Store_Deletion_Audit::update_status($audit_id, 'failed', 'Failed to queue deletion');
-            }
         }
     }
 

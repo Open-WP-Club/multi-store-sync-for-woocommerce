@@ -327,6 +327,53 @@ class HooksDispatchTest extends WC_Multi_Store_TestCase
         $hooks->on_product_delete(100);
     }
 
+    public function test_permanent_deletion_passes_audit_id_from_snapshot_taken_before_post_disappears(): void
+    {
+        $product = $this->product();
+        $product->shouldReceive('get_name')->andReturn('Deleted product');
+        $product->shouldReceive('get_type')->andReturn('simple');
+        $product->shouldReceive('get_price', 'get_regular_price')->andReturn('19.99');
+        $product->shouldReceive('get_sale_price')->andReturn('');
+        $product->shouldReceive('get_stock_status')->andReturn('instock');
+        $product->shouldReceive('get_manage_stock')->andReturn(true);
+        $product->shouldReceive('get_category_ids', 'get_tag_ids', 'get_gallery_image_ids')->andReturn([]);
+        $product->shouldReceive('get_image_id')->andReturn(0);
+        $product->shouldReceive('is_type')->with('variable')->andReturn(false);
+        $post_exists = true;
+        Functions\when('wc_get_product')->alias(function () use ($product, &$post_exists) {
+            return $post_exists ? $product : false;
+        });
+        Functions\when('wp_get_current_user')->justReturn((object) ['ID' => 1, 'display_name' => 'Admin']);
+
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->posts = 'wp_posts';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->insert_id = 42;
+        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($q) => $q);
+        $wpdb->shouldReceive('get_var')->andReturnUsing(fn($q) => str_contains($q, 'post_type') ? 'product' : 'SKU-100');
+        $wpdb->shouldReceive('insert')->once()
+            ->with('wp_wc_mss_deletion_audit', \Mockery::on(static fn(array $entry): bool =>
+                $entry['product_id'] === 100
+                && $entry['product_name'] === 'Deleted product'
+                && json_decode($entry['product_data_before'], true)['sku'] === 'SKU-100'
+            ), \Mockery::type('array'))->andReturn(1);
+
+        $this->qm->shouldReceive('get_product_terms')->once()->with(100)->andReturn(['categories' => [], 'tags' => []]);
+        $this->qm->shouldReceive('add_product_deletion')->once()
+            ->with(100, 'product_delete', WC_Multi_Store_Queue_Manager::PRIORITY_HIGH,
+                \Mockery::on(static fn(array $stores): bool => array_keys($stores) === ['https://store1.com']),
+                42,
+                ['sku' => 'SKU-100', 'categories' => [], 'tags' => []]
+            )->andReturn(1);
+
+        $hooks = $this->hooks();
+        $hooks->on_before_delete_post(100);
+        $post_exists = false;
+        $hooks->on_product_delete(100);
+    }
+
     public function test_before_delete_post_ignores_non_product_post_types(): void
     {
         global $wpdb;

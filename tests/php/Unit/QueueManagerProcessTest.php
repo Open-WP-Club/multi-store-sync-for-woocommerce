@@ -84,7 +84,11 @@ class QueueManagerProcessTest extends WC_Multi_Store_TestCase
 
         // prepare() passes the query through so the get_results() SQL-shape
         // dispatch below can tell the due-batch select apart from other selects.
-        $wpdb->shouldReceive('prepare')->andReturnUsing(fn(string $sql, ...$args): string => $sql)->byDefault();
+        $wpdb->shouldReceive('prepare')->andReturnUsing(static function (string $sql, ...$args): string {
+            return str_contains($sql, "AND status = 'processing'") && str_starts_with($sql, 'SELECT *')
+                ? sprintf($sql, (int) $args[0])
+                : $sql;
+        })->byDefault();
         $wpdb->shouldReceive('query')->andReturn(0);
         $wpdb->shouldReceive('insert')->andReturn(1);
         $wpdb->shouldReceive('delete')->andReturn(1);
@@ -102,6 +106,18 @@ class QueueManagerProcessTest extends WC_Multi_Store_TestCase
             'failed'     => '0',
             'total'      => '0',
         ])->byDefault();
+
+        $wpdb->shouldReceive('get_row')
+            ->with(\Mockery::pattern("/SELECT \\* FROM wp_wc_mss_queue WHERE id = \\d+ AND status = 'processing'/"), ARRAY_A)
+            ->andReturnUsing(static function (string $sql) use ($queueItems): ?array {
+                preg_match('/WHERE id = (\d+)/', $sql, $match);
+                foreach ($queueItems as $item) {
+                    if ((int) $item['id'] === (int) $match[1]) {
+                        return $item;
+                    }
+                }
+                return null;
+            });
 
         // get_results: the due-batch select (get_next_batch) returns the queue
         // items; any other select — e.g. reset_stuck_items()'s pre-read of rows
@@ -676,7 +692,6 @@ class QueueManagerProcessTest extends WC_Multi_Store_TestCase
             'extra_data' => json_encode(['conflict_id' => 7, 'resolution' => 'overwrite']),
         ])]);
         global $wpdb;
-        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($sql, ...$args) => $sql);
         $wpdb->shouldReceive('get_row')->with(\Mockery::on(fn($sql) => str_contains($sql, 'wc_mss_conflict_log')), ARRAY_A)->andReturn([
             'id' => 7, 'local_product_id' => 100, 'remote_product_id' => 555, 'store_url' => 'https://store1.com', 'resolved' => 0, 'changed_fields' => '["name"]',
         ]);

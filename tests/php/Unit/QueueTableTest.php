@@ -132,9 +132,9 @@ class QueueTableTest extends WC_Multi_Store_TestCase
             ->with(
                 'wp_wc_mss_queue',
                 \Mockery::on(fn($data) => $data['priority'] === 1),
-                ['id' => 99],
+                ['id' => 99, 'status' => 'pending'],
                 \Mockery::type('array'),
-                ['%d']
+                ['%d', '%s']
             )
             ->andReturn(1);
 
@@ -161,9 +161,9 @@ class QueueTableTest extends WC_Multi_Store_TestCase
             ->with(
                 'wp_wc_mss_queue',
                 \Mockery::on(fn($data) => ($data['sync_type'] ?? '') === 'full_product'),
-                ['id' => 99],
+                ['id' => 99, 'status' => 'pending'],
                 \Mockery::type('array'),
-                ['%d']
+                ['%d', '%s']
             )
             ->andReturn(1);
 
@@ -184,6 +184,53 @@ class QueueTableTest extends WC_Multi_Store_TestCase
         $wpdb->shouldReceive('update')->once()->andReturn(false);
 
         $this->assertFalse(WC_Multi_Store_Queue_Table::add(42, 'https://store.com', 'full_product'));
+    }
+
+    public function test_add_inserts_if_worker_claims_row_before_promotion(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->insert_id = 100;
+        $this->expectEnqueueLock($wpdb);
+        $wpdb->shouldReceive('prepare')->andReturn('SELECT ...');
+        $wpdb->shouldReceive('get_row')->once()
+            ->andReturn(['id' => 99, 'status' => 'pending', 'sync_type' => 'quantity']);
+        $wpdb->shouldReceive('update')->once()->with(
+            'wp_wc_mss_queue',
+            ['sync_type' => 'full_product'],
+            ['id' => 99, 'status' => 'pending'],
+            ['%s'],
+            ['%d', '%s']
+        )->andReturn(0);
+        $wpdb->shouldReceive('insert')->once()->with(
+            'wp_wc_mss_queue',
+            \Mockery::on(fn($data) => $data['sync_type'] === 'full_product' && $data['status'] === 'pending'),
+            \Mockery::type('array')
+        )->andReturn(1);
+
+        $this->assertSame(100, WC_Multi_Store_Queue_Table::add(42, 'https://store.com', 'full_product'));
+    }
+
+    public function test_add_reuses_pending_row_when_requested_changes_are_already_present(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $this->expectEnqueueLock($wpdb);
+        $wpdb->shouldReceive('prepare')->andReturn('SELECT ...');
+        $wpdb->shouldReceive('get_row')->once()->andReturn([
+            'id' => 99,
+            'status' => 'pending',
+            'sync_type' => 'full_product',
+            'priority' => '1',
+            'source' => 'manual',
+            'product_sku' => 'SKU-42',
+        ]);
+        $wpdb->shouldNotReceive('update');
+        $wpdb->shouldNotReceive('insert');
+
+        $this->assertSame(99, WC_Multi_Store_Queue_Table::add(42, 'https://store.com', 'full_product', 1, 'manual', null, 'SKU-42'));
     }
 
     public function test_add_keeps_wider_sync_type_when_new_request_is_narrower(): void

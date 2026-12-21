@@ -118,45 +118,42 @@ class WC_Multi_Store_Queue_Table {
         // Include 'processing' to prevent duplicates when items are stuck processing
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Queue state uses a custom table; cached reads could duplicate work or miss a concurrent status transition. Operation predicate is either a fixed literal or a separately prepared sync type/source pair; product and store values are prepared.
         $existing = $wpdb->get_row($wpdb->prepare(
-            "SELECT id, status, sync_type FROM {$table_name} WHERE product_id = %d AND store_url = %s AND status IN ('pending', 'processing'){$operation_filter}",
+            "SELECT id, status, sync_type, priority, source, product_sku, extra_data FROM {$table_name} WHERE product_id = %d AND store_url = %s AND status IN ('pending', 'processing'){$operation_filter}",
             $product_id,
             $store_url
         ), ARRAY_A);
 
-        if ($existing) {
-            $existing_id = $existing['id'];
-            $existing_status = $existing['status'];
-
-            if ($is_resolution) {
-                return (int) $existing_id;
+        if ($existing && $sync_type === 'delete_product') {
+            $audit_id = (int) ($extra_data['audit_id'] ?? 0);
+            $existing_data = json_decode($existing['extra_data'] ?? 'null', true);
+            if ((int) ($existing_data['audit_id'] ?? 0) !== $audit_id) {
+                // Older and newer deletions for the same store can belong to
+                // different audits. Find a matching row without relying on SQL JSON support.
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Queue identity must reflect concurrent enqueues.
+                $candidates = $wpdb->get_results($wpdb->prepare(
+                    "SELECT id, status, sync_type, priority, source, product_sku, extra_data
+                     FROM {$table_name} WHERE product_id = %d AND store_url = %s
+                     AND status IN ('pending', 'processing') AND sync_type = 'delete_product' ORDER BY id ASC",
+                    $product_id,
+                    $store_url
+                ), ARRAY_A);
+                $existing = null;
+                foreach ($candidates ?? [] as $candidate) {
+                    $candidate_data = json_decode($candidate['extra_data'] ?? 'null', true);
+                    if ((int) ($candidate_data['audit_id'] ?? 0) === $audit_id) {
+                        $existing = $candidate;
+                        break;
+                    }
+                }
             }
+        }
 
-            // If item is currently processing, insert a new queue item instead of
-            // silently returning. This prevents data loss when a new operation
-            // (e.g., status change) arrives while a previous sync is in progress.
-            if ($existing_status === 'processing') {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Queue state uses a custom table; cached reads could duplicate work or miss a concurrent status transition.
-                $result = $wpdb->insert(
-                    $table_name,
-                    [
-                        'product_id' => $product_id,
-                        'product_sku' => $product_sku,
-                        'store_url' => $store_url,
-                        'sync_type' => $sync_type,
-                        'priority' => $priority,
-                        'source' => $source,
-                        'status' => 'pending',
-                        'attempts' => 0,
-                        'extra_data' => $extra_data !== null ? wp_json_encode($extra_data) : null,
-                        'created_at' => current_time('mysql'),
-                        'scheduled_at' => $scheduled_at,
-                    ],
-                    ['%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%s', '%s', '%s']
-                );
+        if ($existing && $is_resolution) {
+            return (int) $existing['id'];
+        }
 
-                return $result ? $wpdb->insert_id : false;
-            }
-
+        if ($existing && $existing['status'] === 'pending') {
+            $existing_id = (int) $existing['id'];
             // Update priority if new priority is higher (lower number)
             // Also update SKU and extra_data if provided (for deletion operations)
             $update_data = [];
@@ -188,22 +185,32 @@ class WC_Multi_Store_Queue_Table {
                 $update_format[] = '%s';
             }
 
-            if (!empty($update_data)) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Queue state uses a custom table; cached reads could duplicate work or miss a concurrent status transition.
-                $updated = $wpdb->update(
-                    $table_name,
-                    $update_data,
-                    ['id' => $existing_id],
-                    $update_format,
-                    ['%d']
-                );
-                if ($updated === false) {
-                    return false;
-                }
+            $existing_values = array_intersect_key($existing, $update_data);
+            if (array_intersect_assoc($update_data, $existing_values) === $update_data) {
+                return $existing_id;
             }
-            return $existing_id;
+
+            // Claiming and promotion are competing writes to the pending row.
+            // A worker that wins this race gets a stable payload for its run.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Queue state uses a custom table and must reflect a concurrent claim.
+            $updated = $wpdb->update(
+                $table_name,
+                $update_data,
+                ['id' => $existing_id, 'status' => 'pending'],
+                $update_format,
+                ['%d', '%s']
+            );
+            if ($updated === false) {
+                return false;
+            }
+            if ($updated > 0) {
+                return $existing_id;
+            }
+
         }
 
+        // If a worker already claimed the matching row, enqueue the request
+        // separately so it does not disappear with that worker's completion.
         // Insert new queue item
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Queue state uses a custom table; cached reads could duplicate work or miss a concurrent status transition.
         $result = $wpdb->insert(
@@ -292,6 +299,19 @@ class WC_Multi_Store_Queue_Table {
 
         // $wpdb returns null when the query fails; treat that as "nothing to do" instead of a TypeError.
         return is_array($items) ? $items : [];
+    }
+
+    public static function get_processing_item(int $id): ?array {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Payload must reflect the current queue row without caching.
+        $item = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$table_name} WHERE id = %d AND status = 'processing'",
+            $id
+        ), ARRAY_A);
+
+        return is_array($item) ? $item : null;
     }
 
     /**
@@ -608,6 +628,12 @@ class WC_Multi_Store_Queue_Table {
                         max(0, (int) $minutes)
                     );
                     WC_Multi_Store_Dead_Letter_Queue::add_from_queue($item);
+                    if (($item['sync_type'] ?? '') === 'delete_product' && class_exists('WC_Multi_Store_Deletion_Audit')) {
+                        $extra = json_decode($item['extra_data'] ?? 'null', true);
+                        WC_Multi_Store_Deletion_Audit::record_queue_outcome(
+                            $item, is_array($extra) ? $extra : [], $item['last_error']
+                        );
+                    }
                 }
             }
         }

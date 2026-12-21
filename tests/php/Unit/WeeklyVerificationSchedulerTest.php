@@ -497,6 +497,39 @@ class WeeklyVerificationSchedulerTest extends WC_Multi_Store_TestCase
         $this->assertSame(1, $result, 'only the configured limit should be queued');
     }
 
+    public function test_auto_correct_counts_only_products_with_queue_entries_toward_limit(): void
+    {
+        Functions\when('get_option')->alias(
+            static fn ($option, $default = false) => $option === 'wc_multi_store_sync_weekly_verification'
+                ? ['auto_correct_limit' => 1]
+                : $default
+        );
+
+        $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
+        $queue->shouldReceive('add_product')->once()->with(101, 'weekly_verification_correction', 1, null)->andReturn(0);
+        $queue->shouldReceive('add_product')->once()->with(102, 'weekly_verification_correction', 1, null)->andReturn(2);
+        WC_Multi_Store_Sync::instance()->queue_manager = $queue;
+
+        $logged = [];
+        $logger = \Mockery::mock();
+        $logger->shouldReceive('log')->andReturnUsing(function ($level, $message) use (&$logged) {
+            $logged[] = [$level, $message];
+        });
+        Functions\when('wc_get_logger')->justReturn($logger);
+
+        $result = $this->callAutoCorrectDiscrepancies([
+            'details' => [
+                ['product_id' => 101, 'discrepancies' => [['type' => 'stock']]],
+                ['product_id' => 102, 'discrepancies' => [['type' => 'price']]],
+                ['product_id' => 103, 'discrepancies' => [['type' => 'stock']]],
+            ],
+        ]);
+
+        $this->assertSame(1, $result);
+        $this->assertContains(['warning', 'Auto-correction: 1 products produced no queue entries'], $logged);
+        $this->assertContains(['warning', 'Auto-correction: 1 products queued, 1 skipped (limit: 1, sync_type: default)'], $logged);
+    }
+
     public function test_auto_correct_discrepancies_unlimited_when_limit_zero(): void
     {
         WC_Multi_Store_Settings::clear_static_cache();

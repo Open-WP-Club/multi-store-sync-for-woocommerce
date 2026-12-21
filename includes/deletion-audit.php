@@ -69,26 +69,24 @@ class WC_Multi_Store_Deletion_Audit {
      * @param int $product_id Product ID
      * @param array $stores_affected Array of store URLs
      * @param string $deletion_type Type of deletion (manual, bulk, category, etc.)
+     * @param array|null $product_snapshot Product data captured before WordPress removed it
      * @return int|false Audit log ID or false on failure
      */
-    public static function log_deletion(int $product_id, array $stores_affected = [], string $deletion_type = 'manual'): int|false {
+    public static function log_deletion(int $product_id, array $stores_affected = [], string $deletion_type = 'manual', ?array $product_snapshot = null): int|false {
         global $wpdb;
 
-        // Get product object
-        $product = wc_get_product($product_id);
-
-        if (!$product) {
-            WC_Multi_Store_Logger::write(sprintf('Deletion audit: Product ID %d not found', $product_id));
-            return false;
+        if ($product_snapshot === null) {
+            $product = wc_get_product($product_id);
+            if (!$product) {
+                WC_Multi_Store_Logger::write(sprintf('Deletion audit: Product ID %d not found', $product_id));
+                return false;
+            }
+            $product_snapshot = self::capture_product_data($product);
         }
 
-        // Get current user
         $current_user = wp_get_current_user();
         $user_id = $current_user->ID;
         $user_name = $current_user->display_name;
-
-        // Capture product data before deletion
-        $product_data_before = self::capture_product_data($product);
 
         // Prepare stores affected
         $stores_json = json_encode($stores_affected);
@@ -101,14 +99,14 @@ class WC_Multi_Store_Deletion_Audit {
             $table_name,
             [
                 'product_id' => $product_id,
-                'product_sku' => $product->get_sku(),
-                'product_name' => $product->get_name(),
+                'product_sku' => $product_snapshot['sku'],
+                'product_name' => $product_snapshot['name'],
                 'user_id' => $user_id,
                 'user_name' => $user_name,
                 'deletion_type' => $deletion_type,
                 'stores_affected' => $stores_json,
-                'product_data_before' => json_encode($product_data_before),
-                'product_data_after' => null,
+                'product_data_before' => json_encode($product_snapshot),
+                'product_data_after' => wp_json_encode(['stores' => []]),
                 'status' => 'pending',
                 'deleted_at' => current_time('mysql'),
             ],
@@ -191,12 +189,158 @@ class WC_Multi_Store_Deletion_Audit {
     }
 
     /**
+     * Record only the outcome committed by the queue transition. Retryable
+     * failures keep their store pending until the queue reaches a terminal state.
+     */
+    public static function record_queue_outcome(array $queue_item, array $extra, ?string $worker_error = null): void {
+        try {
+            $audit_id = (int) ($extra['audit_id'] ?? 0);
+            if ($audit_id <= 0 && $queue_item['source'] === 'product_delete' && !empty($queue_item['created_at'])) {
+                $audit_id = self::find_legacy_audit_id(
+                    (int) $queue_item['product_id'], $queue_item['store_url'], $queue_item['created_at']
+                );
+            }
+            if (!$audit_id) {
+                return;
+            }
+
+            global $wpdb;
+            $table_name = $wpdb->prefix . WC_Multi_Store_Queue_Table::TABLE_NAME;
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Audit the persisted queue transition, including retries and database failures.
+            $terminal = $wpdb->get_row($wpdb->prepare(
+                "SELECT status, last_error FROM {$table_name} WHERE id = %d AND status IN ('completed', 'failed')",
+                $queue_item['id']
+            ), ARRAY_A);
+            if ($terminal && in_array($terminal['status'], ['completed', 'failed'], true)) {
+                self::record_store_outcome(
+                    $audit_id,
+                    $queue_item['store_url'],
+                    $terminal['status'],
+                    $terminal['status'] === 'failed' ? ($worker_error ?? $terminal['last_error']) : null
+                );
+            }
+        } catch (\Throwable $error) {
+            WC_Multi_Store_Logger::write(
+                sprintf('Could not record deletion audit for queue item %d: %s',
+                    $queue_item['id'],
+                    WC_Multi_Store_API_Client::sanitize_error_message($error->getMessage())
+                ),
+                'error'
+            );
+        }
+    }
+
+    /**
+     * Record a terminal store outcome and recompute the overall audit status.
+     */
+    public static function record_store_outcome(int $audit_id, string $store_url, string $status, ?string $error_message = null): void {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+        $outcome = ['status' => $status];
+        if ($status === 'failed' && $error_message !== null) {
+            $outcome['error'] = WC_Multi_Store_API_Client::sanitize_error_message($error_message);
+        }
+
+        // A queue worker can finish while the deletion hook records an enqueue
+        // failure for another store. Replay against the latest state on conflict.
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Read the current audit state for a compare-and-swap update.
+            $audit = $wpdb->get_row($wpdb->prepare(
+                "SELECT stores_affected, product_data_after FROM {$table_name} WHERE id = %d",
+                $audit_id
+            ), ARRAY_A);
+            if (!$audit) {
+                return;
+            }
+
+            $stores = json_decode($audit['stores_affected'], true);
+            if (!is_array($stores) || !in_array($store_url, $stores, true)) {
+                return;
+            }
+
+            $previous = $audit['product_data_after'];
+            $after = $previous === null ? ['stores' => [], 'legacy' => true] : json_decode($previous, true);
+            if (($after['stores'][$store_url] ?? null) === $outcome) {
+                return;
+            }
+            $after['stores'][$store_url] = $outcome;
+
+            $pending = false;
+            $errors = [];
+            foreach ($stores as $affected_store) {
+                $store_result = $after['stores'][$affected_store] ?? null;
+                if ($store_result === null) {
+                    $pending = true;
+                } elseif ($store_result['status'] === 'failed') {
+                    $errors[] = $affected_store . ': ' . ($store_result['error'] ?? 'Deletion failed');
+                }
+            }
+
+            $aggregate_error = $errors === [] ? null : implode("\n", $errors);
+            $encoded = wp_json_encode($after);
+            if ($encoded === false) {
+                break;
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Match the prior snapshot to avoid overwriting concurrent per-store outcomes.
+            $updated = $wpdb->update($table_name, [
+                'product_data_after' => $encoded,
+                'status' => $pending ? 'pending' : ($errors === [] ? 'completed' : 'failed'),
+                'error_message' => $aggregate_error,
+                'completed_at' => $pending ? null : current_time('mysql'),
+            ], ['id' => $audit_id, 'product_data_after' => $previous], ['%s', '%s', '%s', '%s'], ['%d', '%s']);
+            if ($updated === 1) {
+                return;
+            }
+            if ($updated === false) {
+                break;
+            }
+        }
+
+        WC_Multi_Store_Logger::write(sprintf('Could not update deletion audit %d for store %s', $audit_id, $store_url), 'error');
+    }
+
+    /**
+     * Resolve an older queue item without an audit ID only when there is one
+     * compatible pending audit. New audits always require an explicit ID.
+     */
+    public static function find_legacy_audit_id(int $product_id, string $store_url, string $queued_at): ?int {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Legacy queue items are matched to current pending audit rows.
+        $audits = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, stores_affected, product_data_after FROM {$table_name}
+             WHERE product_id = %d AND status = 'pending' AND deleted_at <= %s",
+            $product_id,
+            $queued_at
+        ), ARRAY_A);
+
+        $match = null;
+        foreach ($audits ?? [] as $audit) {
+            $after = $audit['product_data_after'];
+            $stores = json_decode($audit['stores_affected'], true);
+            if (($after !== null && empty(json_decode($after, true)['legacy']))
+                || !is_array($stores) || !in_array($store_url, $stores, true)) {
+                continue;
+            }
+            if ($match !== null) {
+                return null;
+            }
+            $match = (int) $audit['id'];
+        }
+
+        return $match;
+    }
+
+    /**
      * Capture product data for audit trail
      *
      * @param WC_Product $product Product object
      * @return array Product data
      */
-    private static function capture_product_data(WC_Product $product): array {
+    public static function capture_product_data(WC_Product $product): array {
         $data = [
             'id' => $product->get_id(),
             'name' => $product->get_name(),
@@ -316,7 +460,7 @@ class WC_Multi_Store_Deletion_Audit {
         foreach ($results as &$result) {
             $result['stores_affected'] = json_decode($result['stores_affected'], true);
             $result['product_data_before'] = json_decode($result['product_data_before'], true);
-            $result['product_data_after'] = json_decode($result['product_data_after'], true);
+            $result['product_data_after'] = json_decode($result['product_data_after'] ?? 'null', true);
         }
 
         return $results;

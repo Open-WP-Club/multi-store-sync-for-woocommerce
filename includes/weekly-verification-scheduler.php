@@ -305,6 +305,7 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
         }
 
         $skipped = 0;
+        $unqueued = 0;
 
         foreach ($report['details'] as $product_report) {
             if (!empty($product_report['discrepancies'])) {
@@ -322,14 +323,27 @@ class WC_Multi_Store_Weekly_Verification_Scheduler {
 
                 // Queue product for sync with high priority
                 // Parameters: product_id, trigger, priority, sync_type_override
-                WC_MSS()->queue_manager->add_product(
+                $items_added = WC_MSS()->queue_manager->add_product(
                     $product_report['product_id'],
                     'weekly_verification_correction',
                     1, // Highest priority
                     $sync_type_override
                 );
+                if ($items_added === 0) {
+                    $unqueued++;
+                    continue;
+                }
+
+                // The queue count is per store. Count each product with at least one entry once.
                 $queued++;
             }
+        }
+
+        if ($unqueued > 0) {
+            WC_Multi_Store_Logger::write(sprintf(
+                'Auto-correction: %d products produced no queue entries',
+                $unqueued
+            ), 'warning');
         }
 
         if ($skipped > 0) {

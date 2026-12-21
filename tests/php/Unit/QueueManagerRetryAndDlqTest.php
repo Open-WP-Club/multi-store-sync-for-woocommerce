@@ -21,6 +21,9 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
     /** @var array<int, array<string, mixed>> */
     private array $dlq = [];
 
+    private array $deletionAudits = [];
+    private ?string $deletionEnqueueFailureStore = null;
+
     /** @var array<int, string> Raw SQL / op log, in order. */
     private array $log = [];
 
@@ -48,6 +51,8 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
 
         $this->rows = [];
         $this->dlq = [];
+        $this->deletionAudits = [];
+        $this->deletionEnqueueFailureStore = null;
         $this->log = [];
         $this->updates = [];
         $this->lockResult = 1;
@@ -189,6 +194,9 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
             if (preg_match('/FROM wp_wc_mss_queue WHERE id = (\d+)/', $sql, $m)) {
                 return $this->rows[(int) $m[1]] ?? null;
             }
+            if (preg_match('/FROM wp_wc_mss_deletion_audit WHERE id = (\d+)/', $sql, $m)) {
+                return $this->deletionAudits[(int) $m[1]] ?? null;
+            }
             if (str_contains($sql, 'stock_discrepancies')) {
                 return $this->discrepancyRow ? ($this->discrepancyRow)($sql) : null;
             }
@@ -260,6 +268,14 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         });
 
         $db->shouldReceive('insert')->andReturnUsing(function (string $table, array $data) {
+            if ($table === 'wp_wc_mss_queue' && $data['sync_type'] === 'delete_product') {
+                if ($data['store_url'] === $this->deletionEnqueueFailureStore) {
+                    return false;
+                }
+                $id = count($this->rows) + 1;
+                $this->seed($id, $data);
+                $GLOBALS['wpdb']->insert_id = $id;
+            }
             if ($table === 'wp_wc_mss_dead_letter_queue') {
                 $this->dlq[] = $data;
             }
@@ -268,6 +284,13 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
 
         $db->shouldReceive('update')->andReturnUsing(function (string $table, array $data, array $where) {
             $this->updates[] = ['table' => $table, 'data' => $data, 'where' => $where];
+            if ($table === 'wp_wc_mss_deletion_audit') {
+                $id = (int) $where['id'];
+                if ($this->deletionAudits[$id]['product_data_after'] !== $where['product_data_after']) {
+                    return 0;
+                }
+                $this->deletionAudits[$id] = array_replace($this->deletionAudits[$id], $data);
+            }
             if ($table === 'wp_wc_mss_queue') {
                 $id = (int) $where['id'];
                 if (($data['status'] ?? '') === 'processing' && $this->beforeClaim) {
@@ -836,6 +859,70 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
 
     // ── deletion / status / restore items ──────────────────────────
 
+    public function test_deletion_audit_waits_for_every_store_and_ignores_retryable_failures(): void
+    {
+        $this->deletionAudits[42] = [
+            'status' => 'pending',
+            'stores_affected' => json_encode(array_keys($this->stores)),
+            'product_data_after' => '{"stores":[]}',
+        ];
+        $this->seed(1, ['product_id' => 101, 'sync_type' => 'delete_product', 'extra_data' => '{"audit_id":42}']);
+        $this->seed(2, ['product_id' => 101, 'sync_type' => 'delete_product', 'extra_data' => '{"audit_id":42}', 'store_url' => 'https://store2.com']);
+        $this->engine->shouldReceive('delete_product_from_store')->once()
+            ->with(101, 'SKU-1', 'https://store1.com', \Mockery::type('array'), 'manual')
+            ->andReturn(['success' => true]);
+        $this->engine->shouldReceive('delete_product_from_store')->times(3)
+            ->with(101, 'SKU-2', 'https://store2.com', \Mockery::type('array'), 'manual')
+            ->andReturn(['success' => false, 'message' => 'Unavailable']);
+
+        WC_MSS()->queue_manager->process_queue(10);
+
+        $this->assertSame('pending', $this->deletionAudits[42]['status']);
+        $this->assertNull($this->deletionAudits[42]['completed_at']);
+        $this->assertSame(
+            ['https://store1.com' => ['status' => 'completed']],
+            json_decode($this->deletionAudits[42]['product_data_after'], true)['stores']
+        );
+
+        $this->clockOffset = 3 * 3600;
+        WC_MSS()->queue_manager->process_queue(10);
+        $this->assertSame('pending', $this->deletionAudits[42]['status']);
+
+        $this->clockOffset = 6 * 3600;
+        WC_MSS()->queue_manager->process_queue(10);
+        $this->assertSame('failed', $this->deletionAudits[42]['status']);
+        $this->assertSame('https://store2.com: Unavailable', $this->deletionAudits[42]['error_message']);
+        $this->assertNotNull($this->deletionAudits[42]['completed_at']);
+        $this->assertSame(
+            ['https://store1.com' => ['status' => 'completed'], 'https://store2.com' => ['status' => 'failed', 'error' => 'Unavailable']],
+            json_decode($this->deletionAudits[42]['product_data_after'], true)['stores']
+        );
+    }
+
+    public function test_partial_deletion_enqueue_stays_pending_until_queued_store_completes(): void
+    {
+        $this->deletionAudits[42] = [
+            'status' => 'pending',
+            'stores_affected' => json_encode(array_keys($this->stores)),
+            'product_data_after' => '{"stores":[]}',
+        ];
+        $this->deletionEnqueueFailureStore = 'https://store2.com';
+        $queued = WC_MSS()->queue_manager->add_product_deletion(
+            101, 'product_delete', 2, $this->stores, 42,
+            ['sku' => 'SKU-1', 'categories' => [], 'tags' => []]
+        );
+
+        $this->assertSame(1, $queued);
+        $this->assertSame(42, json_decode($this->rows[1]['extra_data'], true)['audit_id']);
+        $this->assertSame('pending', $this->deletionAudits[42]['status']);
+
+        $this->engine->shouldReceive('delete_product_from_store')->once()->andReturn(['success' => true]);
+        WC_MSS()->queue_manager->process_queue(10);
+
+        $this->assertSame('failed', $this->deletionAudits[42]['status']);
+        $this->assertSame('https://store2.com: Failed to queue deletion', $this->deletionAudits[42]['error_message']);
+    }
+
     public function test_deletion_item_missing_sku_never_calls_engine_and_keeps_failure_reason(): void
     {
         $this->seed(1, ['sync_type' => 'delete_product', 'product_sku' => null]);
@@ -1084,6 +1171,31 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         WC_MSS()->queue_manager->process_queue(10);
 
         $this->assertSame(0, $writes);
+    }
+
+    public function test_worker_runs_promoted_payload_when_enqueue_wins_claim_race(): void
+    {
+        $this->seed(1, ['sync_type' => 'quantity', 'source' => 'stock_change']);
+        $this->beforeClaim = function (int $id): void {
+            $this->rows[$id]['sync_type'] = 'full_product';
+            $this->rows[$id]['source'] = 'manual';
+            $this->rows[$id]['product_sku'] = 'NEW-SKU';
+        };
+        $this->engine->shouldReceive('sync_product_to_store')->once()->with(
+            \Mockery::type('WC_Product'),
+            'https://store1.com',
+            \Mockery::type('array'),
+            'full_product',
+            'manual'
+        )->andReturn(['success' => true]);
+        $events = [];
+
+        WC_MSS()->queue_manager->process_queue(10, static function (array $event) use (&$events): void {
+            $events[] = [$event['status'], $event['sync_type'], $event['sku']];
+        });
+
+        $this->assertSame([['success', 'full_product', 'NEW-SKU']], $events);
+        $this->assertSame('completed', $this->rows[1]['status']);
     }
 
     public function test_item_claimed_by_another_worker_is_skipped_not_processed_twice(): void

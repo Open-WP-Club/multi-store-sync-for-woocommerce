@@ -116,6 +116,10 @@ class WC_Multi_Store_Queue_Manager {
 
             if ($result) {
                 $added++;
+            } elseif ($args['sync_type'] === 'delete_product' && !empty($extra_data['audit_id'])) {
+                WC_Multi_Store_Deletion_Audit::record_store_outcome(
+                    (int) $extra_data['audit_id'], $store_url, 'failed', 'Failed to queue deletion'
+                );
             }
         }
 
@@ -477,6 +481,11 @@ class WC_Multi_Store_Queue_Manager {
 
         if (!$product_data) {
             WC_Multi_Store_Logger::write(sprintf('Cannot queue deletion: Product ID %d not found', $product_id));
+            if ($audit_id !== null) {
+                foreach (array_keys($specific_stores ?? WC_Multi_Store_Settings::get_active_stores()) as $store_url) {
+                    WC_Multi_Store_Deletion_Audit::record_store_outcome($audit_id, $store_url, 'failed', 'Product data unavailable for deletion');
+                }
+            }
             return 0;
         }
 
@@ -801,22 +810,16 @@ class WC_Multi_Store_Queue_Manager {
             $item_id = $queue_item['id'];
             $product_id = $queue_item['product_id'];
             $store_url = $queue_item['store_url'];
-            $sync_type = $queue_item['sync_type'];
 
-            // Get SKU and extra data from queue table (primary source)
-            $stored_sku = $queue_item['product_sku'] ?? null;
-            $decoded_extra = !empty($queue_item['extra_data']) ? json_decode($queue_item['extra_data'], true) : null;
-            $stored_extra = is_array($decoded_extra) ? $decoded_extra : [];
-
-            $notify = $item_callback ? static function (string $status, string $message = '') use ($item_callback, $item_id, $product_id, $stored_sku, $store_url, $sync_type, $item_index, $total_items): void {
+            $notify = $item_callback ? static function (string $status, string $message = '') use ($item_callback, &$queue_item, $item_index, $total_items): void {
                 ($item_callback)([
                     'status'     => $status,
                     'message'    => $message,
-                    'item_id'    => $item_id,
-                    'product_id' => $product_id,
-                    'sku'        => $stored_sku ?? '',
-                    'store_url'  => $store_url,
-                    'sync_type'  => $sync_type,
+                    'item_id'    => $queue_item['id'],
+                    'product_id' => $queue_item['product_id'],
+                    'sku'        => $queue_item['product_sku'] ?? '',
+                    'store_url'  => $queue_item['store_url'],
+                    'sync_type'  => $queue_item['sync_type'],
                     'index'      => $item_index,
                     'total'      => $total_items,
                 ]);
@@ -847,6 +850,24 @@ class WC_Multi_Store_Queue_Manager {
                 if ($notify) $notify('skipped', 'Item already claimed by another worker');
                 continue;
             }
+
+            // A promotion may have changed the payload since batch selection.
+            // Enqueue only updates pending rows, so this claimed payload is stable.
+            $claimed_item = WC_Multi_Store_Queue_Table::get_processing_item($item_id);
+            if ($claimed_item === null) {
+                $message = 'Could not load the claimed queue item';
+                WC_Multi_Store_Queue_Table::mark_failed($item_id, $message);
+                $error_count++;
+                $processed++;
+                if ($notify) $notify('error', $message);
+                continue;
+            }
+
+            $queue_item = $claimed_item;
+            $sync_type = $queue_item['sync_type'];
+            $stored_sku = $queue_item['product_sku'] ?? null;
+            $decoded_extra = !empty($queue_item['extra_data']) ? json_decode($queue_item['extra_data'], true) : null;
+            $stored_extra = is_array($decoded_extra) ? $decoded_extra : [];
 
             $result = null;
             try {
@@ -921,6 +942,9 @@ class WC_Multi_Store_Queue_Manager {
                     $e->getLine()
                 ), 'error');
             } finally {
+                if ($sync_type === 'delete_product' && class_exists('WC_Multi_Store_Deletion_Audit')) {
+                    WC_Multi_Store_Deletion_Audit::record_queue_outcome($queue_item, $stored_extra);
+                }
                 if ($sync_type === 'stock_correction' && empty($result['success'])) {
                     WC_Multi_Store_Stock_Verifier::reset_correction((int) ($stored_extra['discrepancy_id'] ?? 0));
                 }
@@ -1005,22 +1029,6 @@ class WC_Multi_Store_Queue_Manager {
                 $store_config,
                 $queue_item['source']
             );
-
-            // Update deletion audit log status
-            if (class_exists('WC_Multi_Store_Deletion_Audit')) {
-                $audit_status = ($result && !empty($result['success'])) ? 'completed' : 'failed';
-                $audit_error = ($audit_status === 'failed') ? ($result['message'] ?? 'Unknown error') : null;
-
-                // Find the most recent pending audit for this product
-                $audit_logs = WC_Multi_Store_Deletion_Audit::get_logs([
-                    'product_id' => $product_id,
-                    'status' => 'pending',
-                    'per_page' => 1,
-                ]);
-                if (!empty($audit_logs) && !empty($audit_logs[0]['id'])) {
-                    WC_Multi_Store_Deletion_Audit::update_status((int) $audit_logs[0]['id'], $audit_status, $audit_error);
-                }
-            }
 
         } elseif ($sync_type === 'status_change') {
             $product_sku = $stored_sku;
