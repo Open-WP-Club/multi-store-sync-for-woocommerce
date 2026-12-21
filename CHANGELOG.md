@@ -2,9 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## 5.6.0
 
-- The queue preserves wider sync requests when an existing item is claimed concurrently. Deletion audits track outcomes per store, and weekly auto-correction counts products with accepted queue requests.
+- Weekly verification batches remote product reads and builds the catalog index and remote-only product list in one pass. Verification and preview share per-store price, stock, and product lookup rules.
+- Force Sync resumes by product ID. Variation sync reuses a successfully uploaded attachment for variations that share the same source image in that run.
+- The queue preserves wider sync requests during concurrent claims and uses an indexed pending count during processing. Weekly auto-correction counts products with accepted queue requests.
+- Deletion audits track outcomes per store. Maintenance restores missing outcomes from the queue before cleaning up terminal rows.
 - Webhook propagation retries failed store enqueues without deducting stock again. Force Sync and async verification handle Action Scheduler failures when starting or creating follow-up batches.
 - Database upgrades verify the schema before recording the new version and preserve legacy conflict data until it has been copied successfully.
 - Updated Chart.js to 4.6.3 and rebuilt the browser bundle. Updated PHPUnit to 13.5.4, PHPStan to 2.4.0, WP-CLI stubs to 3.0.0, and other compatible development dependencies.
