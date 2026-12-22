@@ -444,6 +444,17 @@ class WC_Multi_Store_Health_Check {
             return;
         }
 
+        // Optional edit-form credentials are used only for this request, never saved.
+        $saved_store = $store;
+        if ($type !== 'wordpress') {
+            foreach (['consumer_key', 'consumer_secret'] as $field) {
+                $value = isset($_POST[$field]) && is_string($_POST[$field]) ? sanitize_text_field(wp_unslash($_POST[$field])) : '';
+                if ($value !== '') {
+                    $store[$field] = $value;
+                }
+            }
+        }
+
         $details = [
             'test' => $type,
             'endpoint' => $type === 'wordpress' ? '/wp-json/wp/v2/users/me' : '/wp-json/wc/v3/' . $type,
@@ -493,9 +504,11 @@ class WC_Multi_Store_Health_Check {
                 $remote_code = is_array($error) ? ($error['data']['code'] ?? '') : '';
                 $details['error_code'] = is_string($remote_code) && $remote_code !== '' ? sanitize_key($remote_code) : sanitize_key($response->get_error_code());
                 $message = $response->get_error_message();
-                foreach (['consumer_key', 'consumer_secret', 'wp_username', 'wp_app_password'] as $field) {
-                    if (!empty($store[$field]) && is_string($store[$field])) {
-                        $message = str_replace($store[$field], '[REDACTED]', $message);
+                foreach ([$store, $saved_store] as $credentials) {
+                    foreach (['consumer_key', 'consumer_secret', 'wp_username', 'wp_app_password'] as $field) {
+                        if (!empty($credentials[$field]) && is_string($credentials[$field])) {
+                            $message = str_replace($credentials[$field], '[REDACTED]', $message);
+                        }
                     }
                 }
                 $details['message'] = WC_Multi_Store_API_Client::sanitize_error_message($message);
@@ -509,9 +522,11 @@ class WC_Multi_Store_Health_Check {
             }
         }
         // Error codes originate remotely too; never reflect a stored credential.
-        foreach (['consumer_key', 'consumer_secret', 'wp_username', 'wp_app_password'] as $field) {
-            if (!empty($store[$field]) && is_string($store[$field]) && str_contains($details['error_code'], $store[$field])) {
-                $details['error_code'] = '';
+        foreach ([$store, $saved_store] as $credentials) {
+            foreach (['consumer_key', 'consumer_secret', 'wp_username', 'wp_app_password'] as $field) {
+                if (!empty($credentials[$field]) && is_string($credentials[$field]) && str_contains($details['error_code'], $credentials[$field])) {
+                    $details['error_code'] = '';
+                }
             }
         }
         wp_send_json_success($details);

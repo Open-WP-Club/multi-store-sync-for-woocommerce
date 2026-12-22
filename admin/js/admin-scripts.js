@@ -266,15 +266,25 @@
                 var buttons = panel.querySelectorAll('.wc-mss-diagnostic-btn');
                 buttons.forEach(function(button) { button.disabled = true; });
                 result.textContent = __('Testing...', 'multi-store-sync-for-woocommerce');
+                var diagnosticData = {
+                    action: 'wc_mss_store_diagnostic',
+                    nonce: wcMssAdmin.store_diagnostic_nonce,
+                    store_url: panel.dataset.storeUrl,
+                    test: btn.dataset.test,
+                    sku: sku.value
+                };
+                if (panel.dataset.editCredentials === '1') {
+                    ['consumer_key', 'consumer_secret'].forEach(function(name) {
+                        var input = document.getElementById('edit_' + name);
+                        var fieldset = input && input.closest('fieldset');
+                        if (input && !input.disabled && !(fieldset && fieldset.disabled) && input.value) {
+                            diagnosticData[name] = input.value;
+                        }
+                    });
+                }
                 ajax({
                     url: wcMssAdmin.ajax_url,
-                    data: serialize({
-                        action: 'wc_mss_store_diagnostic',
-                        nonce: wcMssAdmin.store_diagnostic_nonce,
-                        store_url: panel.dataset.storeUrl,
-                        test: btn.dataset.test,
-                        sku: sku.value
-                    }),
+                    data: serialize(diagnosticData),
                     success: function(response) {
                         if (!response.success) {
                             result.textContent = wcMssAdminUI.message(response.data);

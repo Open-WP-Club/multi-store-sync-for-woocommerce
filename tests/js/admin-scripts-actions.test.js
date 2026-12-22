@@ -806,3 +806,19 @@ test('store diagnostic sends SKU and displays remote errors as text', async () =
     assert.equal(result.innerHTMLWrites.length, 0);
     assert.equal(button.disabled, false);
 });
+
+test('edit store diagnostic tests entered keys without submitting the form', async () => {
+    const page = createPage({ html: `
+      <input id="edit_consumer_key" value="ck_new">
+      <input id="edit_consumer_secret" value="cs_new">
+      <div class="wc-mss-store-diagnostics" data-store-url="https://shop.test" data-edit-credentials="1">
+        <input class="wc-mss-diagnostic-sku" value="">
+        <button id="edit-diagnostic" class="wc-mss-diagnostic-btn" data-test="products">Test</button>
+        <div class="wc-mss-diagnostic-result"></div>
+      </div>` });
+    page.byId('edit-diagnostic').click();
+    assert.equal(page.requests[0].data.consumer_key, 'ck_new');
+    assert.equal(page.requests[0].data.consumer_secret, 'cs_new');
+    assert.equal(page.requests[0].data.store_url, 'https://shop.test');
+    await page.ok(page.requests[0], { success: true, message: 'OK', endpoint: '/wp-json/wc/v3/products', authentication: 'basic_auth' });
+});

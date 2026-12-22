@@ -115,6 +115,19 @@ class WC_Multi_Store_Store_Form_Renderer {
                 <?php endif; ?>
             </td>
         </tr>
+        <?php if ($is_edit): ?>
+        <tr>
+            <th scope="row"><?php esc_html_e('WooCommerce API connection', 'multi-store-sync-for-woocommerce'); ?></th>
+            <td>
+                <div class="wc-mss-store-diagnostics" data-store-url="<?php echo esc_attr($store_url); ?>" data-edit-credentials="1">
+                    <input type="hidden" class="wc-mss-diagnostic-sku" value="">
+                    <button type="button" class="button wc-mss-diagnostic-btn" data-test="products"><?php esc_html_e('Test WooCommerce connection', 'multi-store-sync-for-woocommerce'); ?></button>
+                    <p class="description"><?php esc_html_e('Tests product access at the saved store URL. Newly entered keys are used for this test; blank fields use saved keys. Save changes to keep new keys.', 'multi-store-sync-for-woocommerce'); ?></p>
+                    <div class="wc-mss-diagnostic-result" role="status" aria-live="polite"></div>
+                </div>
+            </td>
+        </tr>
+        <?php endif; ?>
         <tr>
             <th scope="row">
                 <label for="<?php echo esc_attr($prefix); ?>status"><?php esc_html_e('Status', 'multi-store-sync-for-woocommerce'); ?></label>

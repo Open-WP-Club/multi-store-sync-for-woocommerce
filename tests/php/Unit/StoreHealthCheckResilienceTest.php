@@ -393,6 +393,22 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
         $this->assertStringNotContainsString('cs_secret', json_encode($result));
     }
 
+    public function test_product_diagnostic_uses_unsaved_key_and_saved_secret_without_saving(): void
+    {
+        $this->diagnosticStore();
+        $authorization = '';
+        Functions\when('wp_remote_get')->alias(function ($url, $args) use (&$authorization) {
+            $authorization = $args['headers']['Authorization'];
+            return ['response' => ['code' => 200], 'body' => '[]'];
+        });
+        $_POST = ['store_url' => 'https://1.1.1.1', 'test' => 'products', 'consumer_key' => 'ck_new', 'consumer_secret' => ''];
+        (new WC_Multi_Store_Health_Check())->ajax_store_diagnostic();
+        $this->assertSame('Basic ' . base64_encode('ck_new:cs_secret'), $authorization);
+        $this->assertTrue($this->json['success']['success']);
+        $this->assertSame('ck_test', $this->options['wc_multi_store_sync_stores']['https://1.1.1.1']['consumer_key']);
+        $this->assertStringNotContainsString('ck_new', json_encode($this->json['success']));
+    }
+
     public function test_wordpress_diagnostic_uses_saved_credentials_and_does_not_claim_media_permission(): void
     {
         $this->diagnosticStore();

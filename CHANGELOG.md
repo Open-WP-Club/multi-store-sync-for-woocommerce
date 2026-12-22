@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.5
+
+- Test WooCommerce product access from the store edit form using saved or newly entered API credentials.
+
 ## 5.7.4
 
 - Add per-store diagnostics for WooCommerce product access, system status and WordPress application password authentication, including optional SKU lookup and error details.
