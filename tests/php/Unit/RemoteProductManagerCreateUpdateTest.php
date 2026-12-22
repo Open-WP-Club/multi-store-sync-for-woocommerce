@@ -148,18 +148,30 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
 
     // ---- find_remote_product ---------------------------------------------
 
-    public function test_stored_id_hit_refreshes_search_cache_under_current_sku(): void
+    public function test_wrong_stored_link_is_repaired_only_with_an_exact_sku_match(): void
     {
         $this->meta[100][$this->metaKey()] = '999';
         $api = $this->api();
-        $api->shouldReceive('get_product')->with(999)->once()->andReturn(['id' => 999, 'sku' => 'OLD']);
-        $api->shouldNotReceive('get_products');
+        $api->shouldReceive('get_product')->with(999)->once()->andReturn(['id' => 999, 'sku' => 'OTHER']);
+        $api->shouldReceive('get_products')->with('NEW-SKU', 'sku')->once()->andReturn([['id' => 777, 'sku' => 'NEW-SKU']]);
 
         $result = $this->manager->find_remote_product($api, $this->product('NEW-SKU'), 'sku', self::STORE);
 
-        $this->assertSame(999, $result['id']);
-        $this->assertCount(1, $this->transientWrites, 'Resolved remote product must be cached once');
-        $this->assertSame(['id' => 999, 'sku' => 'OLD'], $this->transientWrites[0][1]);
+        $this->assertSame(777, $result['id']);
+        $this->assertSame(777, $this->meta[100][$this->metaKey()]);
+        $this->assertSame('NEW-SKU', $this->transientWrites[0][1]['sku']);
+    }
+
+    public function test_mismatched_stored_link_without_exact_sku_is_blocked(): void
+    {
+        $this->meta[100][$this->metaKey()] = '999';
+        $api = $this->api();
+        $api->shouldReceive('get_product')->once()->andReturn(['id' => 999, 'sku' => 'OTHER']);
+        $api->shouldReceive('get_products')->once()->andReturn([]);
+        $result = $this->manager->find_remote_product($api, $this->product('NEW-SKU'), 'sku', self::STORE);
+        $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('remote_identity_mismatch', $result->get_error_code());
+        $this->assertSame('999', $this->meta[100][$this->metaKey()]);
     }
 
     public function test_stored_id_hit_with_empty_search_value_skips_caching(): void
@@ -178,7 +190,7 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
     {
         $this->meta[100][$this->metaKey()] = '999';
         $api = $this->api();
-        $api->shouldReceive('get_product')->with(999)->once()->andReturn(['id' => '999']);
+        $api->shouldReceive('get_product')->with(999)->once()->andReturn(['id' => '999', 'sku' => 'SKU-1']);
 
         $result = $this->manager->find_remote_product($api, $this->product(), 'sku', self::STORE);
 
@@ -248,7 +260,7 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
         $api->shouldReceive('get_product')->with(999)->once()->andReturn(new WP_Error('nf', 'gone', ['status' => 404]));
         $api->shouldReceive('get_products')->with('slug-1', 'slug')->once()->andReturn([['id' => 12, 'slug' => 'slug-1'], ['id' => 13]]);
 
-        $result = $this->manager->find_remote_product($api, $this->product(), 'slug', self::STORE);
+        $result = $this->manager->find_remote_product($api, $this->product('', 'slug-1'), 'slug', self::STORE);
 
         $this->assertSame(12, $result['id'], 'First match wins');
         $this->assertSame(['id' => 12, 'slug' => 'slug-1'], $this->transientWrites[0][1]);
@@ -288,10 +300,10 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
         $this->assertNull($this->manager->find_remote_product($api, $this->product('', 'x'), 'sku', self::STORE));
     }
 
-    public function test_slug_match_mode_searches_by_slug_not_sku(): void
+    public function test_sku_takes_precedence_over_configured_slug(): void
     {
         $api = $this->api();
-        $api->shouldReceive('get_products')->once()->with('slug-1', 'slug')->andReturn([['id' => 8]]);
+        $api->shouldReceive('get_products')->once()->with('SKU-1', 'sku')->andReturn([['id' => 8, 'sku' => 'SKU-1']]);
 
         $result = $this->manager->find_remote_product($api, $this->product('SKU-1', 'slug-1'), 'slug', self::STORE);
 
@@ -303,7 +315,7 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
         $this->meta[100][$this->metaKey()] = '999';
         $api = $this->api();
         $api->shouldNotReceive('get_product');
-        $api->shouldReceive('get_products')->once()->andReturn([['id' => 3]]);
+        $api->shouldReceive('get_products')->once()->andReturn([['id' => 3, 'sku' => 'SKU-1']]);
 
         $result = $this->manager->find_remote_product($api, $this->product(), 'sku');
 

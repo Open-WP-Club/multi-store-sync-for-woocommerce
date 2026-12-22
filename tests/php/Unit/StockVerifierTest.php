@@ -456,7 +456,7 @@ class StockVerifierTest extends WC_Multi_Store_TestCase
             if (str_contains($url, 'products/999')) {
                 return [
                     'response' => ['code' => 200],
-                    'body' => json_encode(['id' => 999, 'sku' => 'OLD-SKU', 'stock_quantity' => 5]),
+                    'body' => json_encode(['id' => 999, 'sku' => 'NEW-SKU', 'stock_quantity' => 5]),
                 ];
             }
             $fallback_search_called = true;

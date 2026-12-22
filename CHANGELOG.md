@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.0
+
+- Use exact SKU as the primary product identity and validate saved remote IDs before product writes. Repair mismatched links when there is exactly one exact SKU match; stop for ambiguous or missing matches.
+- Add `wp mss audit-links` for a read-only link audit and optional exact-SKU repair.
+- Make Primary Site Wins detect remote changes, send full product data when a partial sync cannot repair changed fields, and verify changed fields before closing conflicts.
+- Report actual Force Sync by category queue counts and distinguish filtered products, queue failures, and inactive stores.
+
 ## 5.6.3
 
 - Fix orphan cleanup on stores that match products by slug: when the remote product ID is unknown, the lookup now searches by SKU.

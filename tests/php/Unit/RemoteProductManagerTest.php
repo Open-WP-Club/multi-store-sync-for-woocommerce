@@ -68,7 +68,7 @@ class RemoteProductManagerTest extends WC_Multi_Store_TestCase
     public function test_find_remote_product_by_slug(): void
     {
         $api = $this->createMockApi();
-        $product = $this->createMockProduct('SKU', 'my-slug');
+        $product = $this->createMockProduct('', 'my-slug');
 
         $remote = ['id' => 55, 'slug' => 'my-slug'];
         $api->shouldReceive('get_products')->with('my-slug', 'slug')->andReturn([$remote]);
@@ -138,11 +138,11 @@ class RemoteProductManagerTest extends WC_Multi_Store_TestCase
     public function test_find_remote_product_prefers_stored_remote_id_over_search(): void
     {
         $api = $this->createMockApi();
-        $product = $this->createMockProduct('NEW-SKU'); // local SKU already renamed
+        $product = $this->createMockProduct('OLD-SKU');
 
         Functions\when('get_post_meta')->justReturn('999');
         $api->shouldReceive('get_product')->with(999)->once()->andReturn(['id' => 999, 'sku' => 'OLD-SKU']);
-        // Must not fall back to search-by-value once the stored ID resolves.
+        // A matching stored identity does not require a search.
         $api->shouldNotReceive('get_products');
 
         $result = $this->manager->find_remote_product($api, $product, 'sku', 'https://store1.com');

@@ -871,10 +871,10 @@ if (!defined('ABSPATH')) {
                         <label class="wc-mss-toggle">
                             <input type="checkbox" class="wc-mss-feature-toggle"
                                    data-action="wc_mss_toggle_conflict_detection"
-                                   <?php checked(!empty($conflict_settings['enabled'])); ?>>
+                                   <?php checked(!empty($conflict_settings['enabled'])); ?> <?php disabled(WC_Multi_Store_Settings::is_primary_authoritative()); ?>>
                             <?php esc_html_e('Detect remote product changes before overwriting', 'multi-store-sync-for-woocommerce'); ?>
                         </label>
-                        <p class="description"><?php esc_html_e('Tracks remote product state and warns when someone manually edited a product on a remote store. Prevents accidental data loss.', 'multi-store-sync-for-woocommerce'); ?></p>
+                        <p class="description"><?php esc_html_e('Tracks remote changes before a sync. Primary Site Wins enables this automatically so it can repair remote changes.', 'multi-store-sync-for-woocommerce'); ?></p>
                         <?php
                         $conflict_stats = WC_Multi_Store_Conflict_Detector::get_stats();
                         if ($conflict_stats['unresolved'] > 0): ?>

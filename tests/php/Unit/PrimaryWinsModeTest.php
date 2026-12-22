@@ -71,12 +71,12 @@ class PrimaryWinsModeTest extends WC_Multi_Store_TestCase
         $this->assertSame('warn', WC_Multi_Store_Conflict_Detector::get_settings()['action_on_conflict']);
     }
 
-    public function test_primary_mode_does_not_switch_conflict_detection_itself_on_or_off(): void
+    public function test_primary_mode_enables_conflict_detection_for_remote_repairs(): void
     {
         $this->options['wc_mss_conflict_settings'] = ['enabled' => false];
         $this->primary(true);
 
-        $this->assertFalse(WC_Multi_Store_Conflict_Detector::get_settings()['enabled']);
+        $this->assertTrue(WC_Multi_Store_Conflict_Detector::get_settings()['enabled']);
     }
 
     // ---- check_for_conflicts ----------------------------------------------
@@ -106,6 +106,24 @@ class PrimaryWinsModeTest extends WC_Multi_Store_TestCase
         $wpdb->shouldReceive('insert')->once()->andReturn(1);
 
         return WC_Multi_Store_Conflict_Detector::check_for_conflicts($client, 123, 1, 'https://remote.store');
+    }
+
+    public function test_missing_primary_baseline_requires_a_full_repair_before_saving_it(): void
+    {
+        $this->primary(true);
+        $client = new class extends WC_Multi_Store_API_Client {
+            public function __construct() {}
+            public function get_product(int $product_id): array|\WP_Error { return ['id' => $product_id, 'sku' => 'A']; }
+        };
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($sql) => $sql);
+        $wpdb->shouldReceive('get_var')->once()->andReturn(null);
+        $wpdb->shouldNotReceive('insert');
+        $result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($client, 123, 1, 'https://remote.store');
+        $this->assertFalse($result['has_conflict']);
+        $this->assertTrue($result['baseline_missing']);
     }
 
     public function test_conflict_in_primary_mode_returns_its_id_and_sends_no_email(): void

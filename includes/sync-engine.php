@@ -430,7 +430,7 @@ class WC_Multi_Store_Sync_Engine {
             $settings = WC_Multi_Store_Settings::get_effective_settings($sync_source);
         }
 
-        $match_by = $settings['match_products_by'] ?? 'sku';
+        $match_by = $product->get_sku() !== '' ? 'sku' : ($settings['match_products_by'] ?? 'sku');
         $search_value = ($match_by === 'sku') ? $product->get_sku() : $product->get_slug();
 
         if (!$conflict_resolution) {
@@ -463,18 +463,34 @@ class WC_Multi_Store_Sync_Engine {
         $is_update = !empty($remote_product);
 
         $auto_resolve_conflict_id = 0;
+        $primary_full_repair = false;
+        $primary_changed_fields = [];
         if ($is_update && !$conflict_resolution) {
-            $conflict = $this->check_remote_conflict($api, $product, $store_url, $remote_product['id']);
+            $conflict = $this->check_remote_conflict($api, $product, $store_url, $remote_product['id'], $sync_type, $primary_full_repair, $primary_changed_fields);
             if (is_array($conflict)) {
                 return $conflict;
             }
             $auto_resolve_conflict_id = $conflict;
         }
 
-        $product_data = $this->prepare_product_data($api, $product, $remote_product, $store_url, $store_config, $sync_type, $sync_source, $settings, $preserved_fields, (bool) $conflict_resolution);
+        if ($primary_full_repair) {
+            $sync_type = 'full_product';
+            $log['sync_type'] = $sync_type;
+        }
+        $product_data = $this->prepare_product_data($api, $product, $remote_product, $store_url, $store_config, $sync_type, $sync_source, $settings, $preserved_fields, (bool) $conflict_resolution || $primary_full_repair);
         if (is_wp_error($product_data)) {
             $this->log_operation_history($log + ['status' => 'error', 'message' => $product_data->get_error_message(), 'api_calls' => $api_calls]);
             return ['success' => false, 'message' => $product_data->get_error_message()];
+        }
+        // Do not close a primary-wins conflict for fields excluded by store
+        // rules or omitted from the payload. Unknown baselines require review.
+        if ($auto_resolve_conflict_id > 0) {
+            $missing = array_diff($primary_changed_fields, array_keys($product_data));
+            if ($missing) {
+                $message = 'Primary-wins repair could not send changed fields: ' . implode(', ', $missing);
+                $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
+                return ['success' => false, 'message' => $message];
+            }
         }
         if (!empty($product_data['images']) && WC_Multi_Store_Image_Proxy::is_enabled()) {
             $api_calls += count($product_data['images']); // One upload per image
@@ -526,7 +542,7 @@ class WC_Multi_Store_Sync_Engine {
         // remote write cannot be rolled back, and retries must not duplicate it.
         WC_Multi_Store_Remote_Product_Manager::save_remote_product_id($product->get_id(), $store_url, $remote_product_id);
 
-        $failure = $this->finalize_sync($api, $product, $store_config, $log, $operation_result, $product_data, $match_by, $search_value, (bool) $conflict_resolution, $auto_resolve_conflict_id, $api_calls);
+        $failure = $this->finalize_sync($api, $product, $store_config, $log, $operation_result, $product_data, $match_by, $search_value, (bool) $conflict_resolution, $auto_resolve_conflict_id, $api_calls, $primary_changed_fields);
         if ($failure !== null) {
             return $failure;
         }
@@ -596,6 +612,9 @@ class WC_Multi_Store_Sync_Engine {
         if ((int) ($remote_product['id'] ?? 0) !== $remote_id) {
             return [['success' => false, 'message' => 'Remote conflict product was not returned'], null, []];
         }
+        if ($product->get_sku() !== '' && ($remote_product['sku'] ?? null) !== $product->get_sku()) {
+            return [['success' => false, 'message' => 'Remote conflict target SKU does not match the local product; review the product link'], null, []];
+        }
         if ($resolution === 'keep_remote') {
             if (!WC_Multi_Store_Conflict_Detector::store_hash($product->get_id(), $store_url, $remote_product)) {
                 return [['success' => false, 'message' => 'Could not save accepted remote version'], null, []];
@@ -631,7 +650,7 @@ class WC_Multi_Store_Sync_Engine {
      * @return array|int Skip result when the sync is blocked, otherwise the ID of
      *                   the conflict to close once the sync succeeds (0 if none)
      */
-    private function check_remote_conflict(WC_Multi_Store_API_Client $api, WC_Product $product, string $store_url, $remote_id): array|int {
+    private function check_remote_conflict(WC_Multi_Store_API_Client $api, WC_Product $product, string $store_url, $remote_id, string $sync_type, bool &$primary_full_repair, array &$primary_changed_fields): array|int {
         // Conflict detection: flag remote edits made outside this sync since our
         // last write, before we overwrite them. check_for_conflicts() gates on
         // its own (default-off) settings toggle before doing anything else, so
@@ -642,9 +661,21 @@ class WC_Multi_Store_Sync_Engine {
         // through for a feature that's off by default.
         $auto_resolve_conflict_id = 0;
         $conflict_result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($api, $remote_id, $product->get_id(), $store_url);
+        if (!empty($conflict_result['error']) && WC_Multi_Store_Settings::is_primary_authoritative()) {
+            return ['success' => false, 'message' => 'Primary-wins remote check failed: ' . $conflict_result['error']];
+        }
+        if (!empty($conflict_result['baseline_missing'])) {
+            $primary_full_repair = true;
+        }
 
         if ($conflict_result['has_conflict'] && WC_Multi_Store_Conflict_Detector::get_settings()['action_on_conflict'] === 'primary_wins') {
-            // This sync overwrites the remote edit; the conflict is closed once it succeeds.
+            // A light stock/price sync cannot repair changes to other fields.
+            $primary_changed_fields = $conflict_result['changed_fields'];
+            $covered = ['stock_quantity', 'stock_status'];
+            if ($sync_type !== 'quantity') {
+                $covered = array_merge($covered, ['regular_price', 'sale_price']);
+            }
+            $primary_full_repair = (bool) array_diff($conflict_result['changed_fields'], $covered);
             $auto_resolve_conflict_id = (int) ($conflict_result['conflict_id'] ?? 0);
         }
 
@@ -707,7 +738,7 @@ class WC_Multi_Store_Sync_Engine {
             }
         }
 
-        if ($is_update && !$resolving_conflict && $sync_source !== 'manual_test' && in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
+        if ($is_update && !$resolving_conflict && !WC_Multi_Store_Settings::is_primary_authoritative() && $sync_source !== 'manual_test' && in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
             $product_data = $this->omit_unchanged_product_fields($product, $product_data, $remote_product, $settings, $store_url, $sync_type);
         }
 
@@ -733,7 +764,7 @@ class WC_Multi_Store_Sync_Engine {
      *
      * @return array|null Failure result, or null on success
      */
-    private function finalize_sync(WC_Multi_Store_API_Client $api, WC_Product $product, array $store_config, array $log, array $operation_result, array $product_data, string $match_by, $search_value, bool $resolving_conflict, int $auto_resolve_conflict_id, int $api_calls): ?array {
+    private function finalize_sync(WC_Multi_Store_API_Client $api, WC_Product $product, array $store_config, array $log, array $operation_result, array $product_data, string $match_by, $search_value, bool $resolving_conflict, int $auto_resolve_conflict_id, int $api_calls, array $primary_changed_fields): ?array {
         ['store_url' => $store_url, 'sync_type' => $sync_type, 'sync_source' => $sync_source] = $log;
         $remote_product_id = $operation_result['result']['id'];
         $message = $operation_result['message'];
@@ -758,6 +789,32 @@ class WC_Multi_Store_Sync_Engine {
             if (is_wp_error($verified_product)) {
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Caught below and escaped by the admin views.
                 throw new \RuntimeException($verified_product->get_error_message());
+            }
+            if ($auto_resolve_conflict_id > 0) {
+                foreach (array_intersect($primary_changed_fields, ['name', 'description', 'short_description', 'weight', 'categories']) as $field) {
+                    if (!array_key_exists($field, $verified_product)) {
+                        throw new \RuntimeException('Primary-wins repair verification failed: missing ' . $field);
+                    }
+                    $expected = $product_data[$field];
+                    $actual = $verified_product[$field];
+                    if ($field === 'categories') {
+                        if (!is_array($actual) || !is_array($expected)) {
+                            throw new \RuntimeException('Primary-wins repair verification failed for categories');
+                        }
+                        $expected_ids = array_map('intval', array_column($expected, 'id'));
+                        $actual_ids = array_map('intval', array_column($actual, 'id'));
+                        sort($expected_ids);
+                        sort($actual_ids);
+                        $matches = $expected_ids === $actual_ids;
+                    } elseif ($field === 'weight' && is_numeric($expected) && is_numeric($actual)) {
+                        $matches = (float) $expected === (float) $actual;
+                    } else {
+                        $matches = trim((string) $expected) === trim((string) $actual);
+                    }
+                    if (!$matches) {
+                        throw new \RuntimeException('Primary-wins repair verification failed for ' . $field);
+                    }
+                }
             }
             $operation_result['result'] = $verified_product;
             $message .= ' (verified by GET)';
@@ -1064,7 +1121,7 @@ class WC_Multi_Store_Sync_Engine {
      * @return array|WP_Error|null Remote product, lookup error, or null if not found
      */
     private function find_remote_product($api, $product, $match_by, $store_url = ''): array|\WP_Error|null {
-        return $this->remote_manager->find_remote_product($api, $product, $match_by, $store_url);
+        return $this->remote_manager->find_remote_product($api, $product, $match_by, $store_url, fresh: true);
     }
 
     private function schedule_missing_product_sync(WC_Product $product, string $store_url, string $sync_source): array {

@@ -809,7 +809,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             return $default;
         });
 
-        $product = $this->mockPriceQuantityProduct();
+        $product = $this->mockFullProductProduct();
         Functions\when('wp_remote_get')->alias(function ($url) {
             return $this->readbackResponse($url) ?? [
                 'response' => ['code' => 200],
@@ -817,12 +817,15 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             ];
         });
         $put_calls = 0;
-        Functions\when('wp_remote_request')->alias(function () use (&$put_calls) {
+        $sent_body = [];
+        Functions\when('wp_remote_request')->alias(function ($url, $args) use (&$put_calls, &$sent_body) {
             $put_calls++;
+            $sent_body = json_decode($args['body'], true);
+            $this->readbackFixture['description'] = $sent_body['description'];
             return ['response' => ['code' => 200], 'body' => json_encode(['id' => 555, 'sku' => 'SKU-1', 'status' => 'publish'])];
         });
 
-        $this->expectProductReadback();
+        $this->expectProductReadback(555, ['name' => 'Test Product', 'description' => 'Edited remotely']);
         $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store(
             $product,
             'https://store1.com',
@@ -833,9 +836,88 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         $this->assertTrue($result['success'], $result['message'] ?? '');
         $this->assertArrayNotHasKey('skipped', $result);
         $this->assertSame(1, $put_calls, 'The primary pushes its data over the remote edit');
+        $this->assertSame('Full description', $sent_body['description']);
+        $this->assertSame('Short', $sent_body['short_description']);
         $this->assertCount(1, $closed, 'The detected conflict is closed exactly once');
         $this->assertSame('auto_overwrite', $closed[0][0]['resolution']);
         $this->assertSame(['id' => 77, 'resolved' => 0], $closed[0][1]);
+    }
+
+    public function test_primary_wins_keeps_conflict_open_when_remote_description_does_not_persist(): void
+    {
+        $this->expectedReadbackCount = 2;
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->posts = 'wp_posts';
+        $wpdb->insert_id = 77;
+        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($sql) => $sql);
+        $wpdb->shouldReceive('insert')->andReturn(1);
+        $wpdb->shouldReceive('get_results')->andReturn([]);
+        $wpdb->shouldReceive('get_row')->andReturn(null);
+        $closed = [];
+        $wpdb->shouldReceive('update')->andReturnUsing(function ($table, $data, $where) use (&$closed) {
+            if (str_contains($table, 'wc_mss_conflict_log')) {
+                $closed[] = [$data, $where];
+            }
+            return 1;
+        });
+        $wpdb->shouldReceive('get_var')->andReturn(
+            md5('stale-hash-does-not-match-anything'),
+            json_encode(['name' => null, 'sku' => null])
+        );
+        $wpdb->shouldReceive('query')->andReturn(1);
+
+        Functions\when('get_option')->alias(function ($option, $default = false) {
+            if ($option === 'wc_multi_store_sync_settings') {
+                return [
+                    'enabled' => true,
+                    'sync_type_default' => 'full_product',
+                    'auth_method' => 'query_string',
+                    'match_products_by' => 'sku',
+                    'category_auto_create' => true,
+                    'auto_create_missing_products' => false,
+                    'primary_authoritative' => true,
+                ];
+            }
+            if ($option === 'wc_multi_store_sync_stores') {
+                return ['https://store1.com' => ['status' => 'active', 'consumer_key' => 'ck_test', 'consumer_secret' => 'cs_test']];
+            }
+            if ($option === 'wc_mss_conflict_settings') {
+                // Even an explicit "block" must not hold the primary back.
+                return ['enabled' => true, 'action_on_conflict' => 'block'];
+            }
+            return $default;
+        });
+
+        $product = $this->mockFullProductProduct();
+        Functions\when('wp_remote_get')->alias(function ($url) {
+            return $this->readbackResponse($url) ?? [
+                'response' => ['code' => 200],
+                'body' => json_encode([['id' => 555, 'sku' => 'SKU-1']]),
+            ];
+        });
+        $put_calls = 0;
+        $sent_body = [];
+        Functions\when('wp_remote_request')->alias(function ($url, $args) use (&$put_calls, &$sent_body) {
+            $put_calls++;
+            $sent_body = json_decode($args['body'], true);
+            return ['response' => ['code' => 200], 'body' => json_encode(['id' => 555, 'sku' => 'SKU-1', 'status' => 'publish'])];
+        });
+
+        $this->expectProductReadback(555, ['name' => 'Test Product', 'description' => 'Edited remotely']);
+        $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store(
+            $product,
+            'https://store1.com',
+            ['consumer_key' => 'ck', 'consumer_secret' => 'cs'],
+            'price_quantity'
+        );
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('verification failed for description', $result['message']);
+        $this->assertSame('Full description', $sent_body['description']);
+        $this->assertCount(0, $closed, 'A failed verification must not resolve the conflict');
     }
 
     public function test_saves_remote_product_id_mapping_after_successful_sync(): void
@@ -1450,6 +1532,85 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             'https://store1.com',
             ['consumer_key' => 'ck', 'consumer_secret' => 'cs'],
             'price_quantity_categories'
+        );
+
+        $this->assertTrue($result['success'], $result['message'] ?? '');
+        $this->assertSame(
+            [['id' => 20]],
+            $sent_categories,
+            'Categories must be re-sent when the remote product has none of the local categories, regardless of the (stale) unchanged hash'
+        );
+    }
+
+    public function test_force_category_full_sync_sends_the_mapped_remote_category(): void
+    {
+        $this->mockWpdbForSyncHistory();
+
+        $product = $this->mockFullProductProduct(['category_ids' => [10]]);
+        $product->shouldReceive('get_status')->andReturn('publish');
+
+        // Local category term 10 is "Shoes".
+        Functions\when('get_terms')->justReturn([
+            (object) ['term_id' => 10, 'name' => 'Shoes', 'slug' => 'shoes', 'parent' => 0],
+        ]);
+
+        // A previous sync silently failed to attach "Shoes" to the remote
+        // product (e.g. ensure_terms_exist() hit a transient API error), but a
+        // hash based purely on the LOCAL category IDs was still saved — so
+        // have_categories_changed() reports "unchanged" even though the
+        // remote product never actually received the category.
+        $unchanged_hash = md5(serialize([10]));
+        Functions\when('get_post_meta')->alias(
+            fn($post_id, $key, $single = false) => str_contains($key, '_mss_cats_hash_') ? $unchanged_hash : ''
+        );
+
+        // GET (find_remote_product): remote product exists but is stuck on
+        // the store's default "Uncategorized" category.
+        // GET (products/categories): "Shoes" already exists remotely (id 20)
+        // — it was simply never attached to this product.
+        Functions\when('wp_remote_get')->alias(function ($url, $args = []) {
+            if ($response = $this->readbackResponse($url)) {
+                return $response;
+            }
+            if (str_contains($url, 'categories')) {
+                return [
+                    'response' => ['code' => 200],
+                    'body' => json_encode([
+                        ['id' => 1, 'name' => 'Uncategorized', 'slug' => 'uncategorized'],
+                        ['id' => 20, 'name' => 'Shoes', 'slug' => 'shoes'],
+                    ]),
+                ];
+            }
+
+            return [
+                'response' => ['code' => 200],
+                'body' => json_encode([[
+                    'id' => 555,
+                    'sku' => 'SKU-1',
+                    'categories' => [['id' => 1, 'name' => 'Uncategorized', 'slug' => 'uncategorized']],
+                ]]),
+            ];
+        });
+
+        $sent_categories = 'update_product was never called';
+        Functions\when('wp_remote_request')->alias(function ($url, $args) use (&$sent_categories) {
+            $body = json_decode($args['body'], true);
+            $sent_categories = $body['categories'] ?? null;
+
+            return [
+                'response' => ['code' => 200],
+                'body' => json_encode(['id' => 555, 'sku' => 'SKU-1', 'status' => 'publish']),
+            ];
+        });
+
+        $this->expectProductReadback();
+        $engine = new WC_Multi_Store_Sync_Engine();
+        $result = $engine->sync_product_to_store(
+            $product,
+            'https://store1.com',
+            ['consumer_key' => 'ck', 'consumer_secret' => 'cs'],
+            'full_product',
+            'manual_test'
         );
 
         $this->assertTrue($result['success'], $result['message'] ?? '');
@@ -2375,7 +2536,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             };
         });
         $product = $this->mockFullProductProduct();
-        $remote = ['id' => 555, 'name' => 'Remote edit', 'description' => 'Remote description', 'sku' => 'RENAMED'];
+        $remote = ['id' => 555, 'name' => 'Remote edit', 'description' => 'Remote description', 'sku' => 'SKU-1'];
         Functions\when('get_post_meta')->justReturn(md5(serialize(['Full description', 'Short'])));
         Functions\expect('wp_remote_get')->twice()->with(\Mockery::on(fn($url) => str_contains($url, '/products/555?')), \Mockery::any())->andReturnUsing(function () use ($remote, &$sent) {
             return ['response' => ['code' => 200], 'body' => json_encode(array_merge($remote, $sent ?? []))];
@@ -2398,7 +2559,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
     {
         $this->mockWpdbForSyncHistory();
         global $wpdb;
-        $remote = ['id' => 555, 'name' => 'Remote name', 'sku' => 'REMOTE-SKU', 'stock_quantity' => 12, 'stock_status' => 'instock', 'regular_price' => '35', 'sale_price' => '', 'categories' => [['id' => 22]]];
+        $remote = ['id' => 555, 'name' => 'Remote name', 'sku' => 'SKU-1', 'stock_quantity' => 12, 'stock_status' => 'instock', 'regular_price' => '35', 'sale_price' => '', 'categories' => [['id' => 22]]];
         $snapshot = $remote;
         $snapshot['weight'] = '1';
         $remote['weight'] = '2'; // A remote edit made after this conflict was recorded.
@@ -2424,7 +2585,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
     public function test_keep_remote_fetches_live_data_and_never_writes_remote_product(): void
     {
         $this->mockWpdbForSyncHistory();
-        Functions\expect('wp_remote_get')->once()->andReturn(['response' => ['code' => 200], 'body' => json_encode(['id' => 555, 'name' => 'Remote name'])]);
+        Functions\expect('wp_remote_get')->once()->andReturn(['response' => ['code' => 200], 'body' => json_encode(['id' => 555, 'name' => 'Remote name', 'sku' => 'SKU-1'])]);
         Functions\expect('wp_remote_request')->never();
         Functions\expect('wp_remote_post')->never();
         $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store($this->mockPriceQuantityProduct(), 'https://store1.com', ['consumer_key' => 'ck', 'consumer_secret' => 'cs'], 'full_product', 'conflict_resolution', [
@@ -2432,6 +2593,18 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         ]);
         $this->assertTrue($result['success'], $result['message'] ?? '');
         $this->assertSame('Conflict resolved: kept remote version', $result['message']);
+    }
+
+    public function test_conflict_resolution_refuses_a_target_with_another_sku(): void
+    {
+        $this->mockWpdbForSyncHistory();
+        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '{"id":555,"sku":"OTHER"}']);
+        Functions\expect('wp_remote_request')->never();
+        $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store($this->mockPriceQuantityProduct(), 'https://store1.com', ['consumer_key' => 'ck', 'consumer_secret' => 'cs'], 'full_product', 'conflict_resolution', [
+            'resolution' => 'overwrite', 'remote_product_id' => 555,
+        ]);
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('SKU does not match', $result['message']);
     }
 
     public function test_conflict_read_failure_does_not_create_or_overwrite_any_product(): void
@@ -2452,7 +2625,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
     public function test_merge_without_baseline_does_not_write(): void
     {
         $this->mockWpdbForSyncHistory();
-        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '{"id":555}']);
+        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '{"id":555,"sku":"SKU-1"}']);
         Functions\expect('wp_remote_request')->never();
         $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store($this->mockPriceQuantityProduct(), 'https://store1.com', ['consumer_key' => 'ck', 'consumer_secret' => 'cs'], 'full_product', 'conflict_resolution', [
             'resolution' => 'merge', 'remote_product_id' => 555,
@@ -2484,7 +2657,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         $this->mockWpdbForSyncHistory();
         global $wpdb;
         $wpdb->shouldReceive('query')->with(\Mockery::on(fn($sql) => str_contains($sql, 'wc_mss_conflict_hashes')))->once()->andReturn(false);
-        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '{"id":555}']);
+        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '{"id":555,"sku":"SKU-1"}']);
         Functions\expect('wp_remote_request')->never();
         $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store($this->mockPriceQuantityProduct(), 'https://store1.com', ['consumer_key' => 'ck', 'consumer_secret' => 'cs'], 'full_product', 'conflict_resolution', [
             'resolution' => 'keep_remote', 'remote_product_id' => 555,

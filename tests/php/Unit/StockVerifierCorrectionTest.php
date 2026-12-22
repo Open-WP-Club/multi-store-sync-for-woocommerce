@@ -512,7 +512,7 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
             default => $d,
         });
         WC_Multi_Store_Settings::clear_static_cache();
-        $this->remoteReturns(['response' => ['code' => 200], 'body' => json_encode([['id' => 1, 'stock_quantity' => 2]])]);
+        $this->remoteReturns(['response' => ['code' => 200], 'body' => json_encode([['id' => 1, 'sku' => 'SKU-1', 'stock_quantity' => 2]])]);
 
         global $wpdb;
         $inserted = null;
@@ -546,7 +546,7 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
             default => $d,
         });
         WC_Multi_Store_Settings::clear_static_cache();
-        $this->remoteReturns(['response' => ['code' => 200], 'body' => json_encode([['id' => 1, 'stock_quantity' => 9]])]);
+        $this->remoteReturns(['response' => ['code' => 200], 'body' => json_encode([['id' => 1, 'sku' => 'SKU-1', 'stock_quantity' => 9]])]);
 
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
@@ -589,7 +589,7 @@ class StockVerifierCorrectionTest extends WC_Multi_Store_TestCase
         Functions\when('wp_remote_get')->alias(static function () use (&$reads, $remote_stock, $remote_manages_stock) {
             $reads++;
             return ['response' => ['code' => 200], 'body' => json_encode([
-                ['id' => 1, 'stock_quantity' => $remote_stock, 'manage_stock' => $remote_manages_stock],
+                ['id' => 1, 'sku' => 'SKU-1', 'stock_quantity' => $remote_stock, 'manage_stock' => $remote_manages_stock],
             ])];
         });
 

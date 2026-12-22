@@ -31,6 +31,95 @@ if (!defined('ABSPATH')) {
 class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
 
     /**
+     * Audit stored remote-product links and optionally repair exact SKU matches.
+     *
+     * ## OPTIONS
+     *
+     * --store=<url>
+     * : Configured remote store URL.
+     *
+     * [--repair]
+     * : Save unambiguous exact-SKU corrections. Without this flag the command is read-only.
+     *
+     * [--product=<id>]
+     * : Inspect one local product instead of all products with a stored link.
+     *
+     * ## EXAMPLES
+     *
+     *     wp mss audit-links --store=https://shop.example.com
+     *     wp mss audit-links --store=https://shop.example.com --repair
+     *
+     * @subcommand audit-links
+     */
+    public function audit_links($args, $assoc_args): void {
+        $store_url = $assoc_args['store'] ?? '';
+        $store = WC_Multi_Store_Settings::get_stores()[$store_url] ?? null;
+        if (!$store) {
+            WP_CLI::error('Specify a configured store using --store.');
+        }
+        if (isset($assoc_args['product']) && (!ctype_digit((string) $assoc_args['product']) || (int) $assoc_args['product'] <= 0)) {
+            WP_CLI::error('The --product value must be a positive product ID.');
+        }
+        $repair = isset($assoc_args['repair']);
+        $client = WC_Multi_Store_API_Client::for_store($store_url, $store);
+        $manager = new WC_Multi_Store_Remote_Product_Manager();
+        $meta_key = '_mss_remote_id_' . md5($store_url);
+        $page = 1;
+        $checked = $changed = $errors = 0;
+        do {
+            $query = new WP_Query([
+                'post_type' => 'product',
+                'post_status' => 'any',
+                'fields' => 'ids',
+                'posts_per_page' => 100,
+                'paged' => $page++,
+                'meta_key' => $meta_key,
+                'p' => isset($assoc_args['product']) ? absint($assoc_args['product']) : 0,
+                'orderby' => 'ID',
+                'order' => 'ASC',
+            ]);
+            foreach ($query->posts as $id) {
+                $product = wc_get_product($id);
+                $old_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $id, $store_url);
+                if (!$product || !$old_id) {
+                    continue;
+                }
+                $checked++;
+                if ($product->get_sku() === '') {
+                    $errors++;
+                    WP_CLI::warning(sprintf('Product #%d: empty SKU; review manually.', $id));
+                    continue;
+                }
+                // No metadata or cache mutations during inspection.
+                $remote = $manager->find_remote_product($client, $product, 'sku', $store_url, true, false);
+                if (is_wp_error($remote) || !$remote) {
+                    $errors++;
+                    WP_CLI::warning(sprintf('Product #%d (%s): %s', $id, $product->get_sku(), is_wp_error($remote) ? $remote->get_error_message() : 'No exact remote SKU match.'));
+                    continue;
+                }
+                $new_id = (int) $remote['id'];
+                if ($new_id === $old_id) {
+                    continue;
+                }
+                if ($repair && WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $id, $store_url) === $old_id) {
+                    WC_Multi_Store_Remote_Product_Manager::save_remote_product_id((int) $id, $store_url, $new_id);
+                    if (WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $id, $store_url) !== $new_id) {
+                        $errors++;
+                        WP_CLI::warning(sprintf('Product #%d: failed to save repaired link.', $id));
+                        continue;
+                    }
+                    WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $product->get_sku(), 'sku');
+                    $changed++;
+                    WP_CLI::log(sprintf('Repaired product #%d (%s): %d -> %d', $id, $product->get_sku(), $old_id, $new_id));
+                } else {
+                    WP_CLI::log(sprintf('Product #%d (%s): stored %d, exact SKU match %d%s', $id, $product->get_sku(), $old_id, $new_id, $repair ? ' (link changed concurrently; skipped)' : ''));
+                }
+            }
+        } while (count($query->posts) === 100 && empty($assoc_args['product']));
+        WP_CLI::log(sprintf('Checked %d products; repaired %d links; %d need review. %s', $checked, $changed, $errors, $repair ? '' : 'Read-only: use --repair to save exact SKU matches.'));
+    }
+
+    /**
      * Sync products to remote stores.
      *
      * ## OPTIONS

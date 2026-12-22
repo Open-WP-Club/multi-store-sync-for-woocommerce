@@ -584,7 +584,7 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         Functions\expect('set_transient')->never();
 
         $api = \Mockery::mock('WC_Multi_Store_API_Client');
-        $api->shouldReceive('get_product')->once()->with(88)->andReturn(['id' => 88, 'sku' => 'OLD-SKU']);
+        $api->shouldReceive('get_product')->once()->with(88)->andReturn(['id' => 88, 'sku' => 'NEW-SKU']);
         $api->shouldNotReceive('get_products');
 
         $previewer = new WC_Multi_Store_Sync_Previewer($api);

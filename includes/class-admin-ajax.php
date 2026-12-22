@@ -866,6 +866,9 @@ class WC_Multi_Store_Admin_Ajax {
 
             $total_queued = 0;
             $skipped      = 0;
+            $excluded     = 0;
+            $enqueue_failed = 0;
+            $stores = WC_Multi_Store_Settings::get_active_stores();
 
             foreach ($product_ids as $product_id) {
                 $added = WC_MSS()->queue_manager->add_product(
@@ -879,33 +882,69 @@ class WC_Multi_Store_Admin_Ajax {
                     $total_queued += $added;
                 } else {
                     $skipped++;
+                    if ($stores) {
+                        $terms = WC_MSS()->queue_manager->get_product_terms($product_id);
+                        $eligible = false;
+                        foreach ($stores as $store_config) {
+                            if (!WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids($terms['categories'], $terms['tags'], $store_config)) {
+                                $eligible = true;
+                                break;
+                            }
+                        }
+                        if ($eligible) {
+                            $enqueue_failed++;
+                        } else {
+                            $excluded++;
+                        }
+                    }
                 }
             }
 
             WC_Multi_Store_Logger::write(sprintf(
-                'Force sync by category "%s" (ID: %d): %d product(s) queued across stores, %d skipped (excluded or no active stores)',
+                'Force sync by category "%s" (ID: %d): %d products found, %d products queued, %d store queue entries, %d skipped (excluded: %d, enqueue failed: %d, no active stores: %s)',
                 $term->name,
                 $category_id,
                 count($product_ids),
-                $skipped
+                count($product_ids) - $skipped,
+                $total_queued,
+                $skipped,
+                $excluded,
+                $enqueue_failed,
+                $stores ? 'no' : 'yes'
             ));
 
-            wp_send_json_success([
+            $result = [
                 'message' => sprintf(
-                    /* translators: 1: category name, 2: number of products queued. */
-                    _n(
-                        'Category "%1$s": %2$d product queued for full sync across all active stores.',
-                        'Category "%1$s": %2$d products queued for full sync across all active stores.',
-                        count($product_ids),
-                        'multi-store-sync-for-woocommerce'
-                    ),
+                    /* translators: 1: category name, 2: products found, 3: products queued, 4: products skipped. */
+                    __('Category "%1$s": %2$d products found, %3$d queued, %4$d skipped.', 'multi-store-sync-for-woocommerce'),
                     esc_html($term->name),
-                    count($product_ids)
+                    count($product_ids),
+                    count($product_ids) - $skipped,
+                    $skipped
                 ),
                 'products_found' => count($product_ids),
                 'total_queued'   => $total_queued,
                 'skipped'        => $skipped,
-            ]);
+                'excluded'       => $excluded,
+                'enqueue_failed' => $enqueue_failed,
+                'no_active_stores' => !$stores,
+            ];
+            if ($skipped > 0) {
+                $result['message'] .= ' ' . sprintf(
+                    /* translators: 1: excluded products, 2: failed queue insertions. */
+                    __('Excluded: %1$d; queue failures: %2$d.', 'multi-store-sync-for-woocommerce'),
+                    $excluded,
+                    $enqueue_failed
+                );
+                if (!$stores) {
+                    $result['message'] .= ' ' . __('No active stores.', 'multi-store-sync-for-woocommerce');
+                }
+            }
+            if ($total_queued === 0) {
+                wp_send_json_error($result);
+            } else {
+                wp_send_json_success($result);
+            }
             }
         );
     }

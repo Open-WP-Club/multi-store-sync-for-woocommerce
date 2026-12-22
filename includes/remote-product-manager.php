@@ -75,6 +75,13 @@ class WC_Multi_Store_Remote_Product_Manager {
      * @return array|WP_Error|null Remote product, lookup error, or null if not found
      */
     public function find_remote_product(WC_Multi_Store_API_Client $api, WC_Product $product, string $match_by, string $store_url = '', bool $fresh = false, bool $persist = true): array|\WP_Error|null {
+        // SKU is the product identity whenever one exists. Slug is only a
+        // fallback for products without an SKU.
+        if ($product->get_sku() !== '') {
+            $match_by = 'sku';
+        } elseif ($match_by !== 'sku') {
+            $match_by = 'slug';
+        }
         $search_value = ($match_by === 'sku') ? $product->get_sku() : $product->get_slug();
         $bypass_cache = $fresh;
         // Prefer the stable local↔remote ID link over search-by-value: SKU/slug
@@ -86,6 +93,36 @@ class WC_Multi_Store_Remote_Product_Manager {
             if ($stored_id !== null) {
                 $by_id = $api->get_product($stored_id);
                 if (!is_wp_error($by_id) && filter_var($by_id['id'] ?? null, FILTER_VALIDATE_INT) === $stored_id) {
+                    $local_sku = $product->get_sku();
+                    $remote_sku = $by_id['sku'] ?? '';
+                    if ($local_sku !== '' && $local_sku !== $remote_sku) {
+                        // A stored link can be corrupt. Resolve it only by an exact,
+                        // unique SKU match; never write to the mismatched product.
+                        $matches = $api->get_products($local_sku, 'sku');
+                        if (is_wp_error($matches)) {
+                            return $matches;
+                        }
+                        if (!array_is_list($matches)) {
+                            return new \WP_Error('invalid_product_response', 'Remote SKU lookup returned an invalid product list');
+                        }
+                        $exact = array_values(array_filter($matches, static fn($item) => is_array($item)
+                            && ($item['sku'] ?? null) === $local_sku
+                            && filter_var($item['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false));
+                        if (count($exact) !== 1) {
+                            return new \WP_Error('remote_identity_mismatch', sprintf(
+                                'Remote identity mismatch for local product %d (SKU %s): stored remote ID %d has SKU %s; exact SKU matches: %d. Review the product link before syncing.',
+                                $product->get_id(), $local_sku, $stored_id, $remote_sku, count($exact)
+                            ));
+                        }
+                        $by_id = $exact[0];
+                        if ($persist) {
+                            self::save_remote_product_id($product->get_id(), $store_url, (int) $by_id['id']);
+                            WC_Multi_Store_Logger::write(sprintf(
+                                'Repaired remote product link for local product #%d on %s: remote ID %d -> %d (exact SKU %s)',
+                                $product->get_id(), $store_url, $stored_id, (int) $by_id['id'], $local_sku
+                            ));
+                        }
+                    }
                     if ($persist && !empty($search_value)) {
                         WC_Multi_Store_Cache_Manager::set_remote_product($store_url, $search_value, $match_by, $by_id);
                     }
@@ -127,7 +164,13 @@ class WC_Multi_Store_Remote_Product_Manager {
 
             $cached = WC_Multi_Store_Cache_Manager::get_remote_product($store_url, $search_value, $match_by);
             if ($cached !== false) {
-                return $cached;
+                // A poisoned lookup cache must not point one SKU at another.
+                if ($match_by !== 'sku' || ($cached['sku'] ?? null) === $search_value) {
+                    return $cached;
+                }
+                if ($persist) {
+                    WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $search_value, $match_by);
+                }
             }
         }
 
@@ -141,7 +184,15 @@ class WC_Multi_Store_Remote_Product_Manager {
         if (!array_is_list($result) || (!empty($result) && (!is_array($result[0]) || filter_var($result[0]['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false))) {
             return new \WP_Error('invalid_product_response', 'Remote product search returned an invalid product list');
         }
-        $remote_product = !empty($result) ? $result[0] : null;
+        if ($match_by === 'sku') {
+            $exact = array_values(array_filter($result, static fn($item) => is_array($item) && ($item['sku'] ?? null) === $search_value));
+            if (count($exact) > 1 || ($result !== [] && $exact === [])) {
+                return new \WP_Error('remote_identity_mismatch', 'Remote SKU search did not return one exact product match');
+            }
+            $remote_product = $exact[0] ?? null;
+        } else {
+            $remote_product = !empty($result) ? $result[0] : null;
+        }
 
         // Cache the result
         if ($persist && !empty($store_url)) {

@@ -396,7 +396,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
         Functions\when('get_post_meta')->justReturn('100');
         $api = \Mockery::mock('WC_Multi_Store_API_Client');
         $api->shouldReceive('get_products')->once()->andReturn(new WP_Error('timeout', 'Unavailable'));
-        $api->shouldReceive('get_product')->once()->with(100)->andReturn(['id' => 100, 'stock_quantity' => 5]);
+        $api->shouldReceive('get_product')->once()->with(100)->andReturn(['id' => 100, 'sku' => 'CURRENT-SKU', 'stock_quantity' => 5]);
         $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;
         (new ReflectionProperty($fetcher, 'api_client_pool'))->setValue(null, ['https://store1.com' => $api]);
 
@@ -613,7 +613,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
 
         $mock_api = \Mockery::mock('WC_Multi_Store_API_Client');
         $mock_api->shouldReceive('get_product')->with(999)->once()->andReturn([
-            'id' => 999, 'sku' => 'OLD-SKU', 'stock_quantity' => 5,
+            'id' => 999, 'sku' => 'NEW-SKU', 'stock_quantity' => 5,
         ]);
         // Must not fall back to search-by-value once the stored ID resolves.
         $mock_api->shouldNotReceive('get_products');

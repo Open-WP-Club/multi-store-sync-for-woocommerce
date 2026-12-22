@@ -207,7 +207,7 @@ class WC_Multi_Store_Conflict_Detector {
      * @param int $remote_product_id Remote product ID
      * @param int $local_product_id Local product ID
      * @param string $store_url Remote store URL
-     * @return array{has_conflict: bool, changed_fields: array, remote_data: array|null, conflict_id?: int}
+     * @return array{has_conflict: bool, changed_fields: array, remote_data: array|null, conflict_id?: int, baseline_missing?: bool, error?: string}
      */
     public static function check_for_conflicts(
         WC_Multi_Store_API_Client $client,
@@ -222,12 +222,17 @@ class WC_Multi_Store_Conflict_Detector {
 
         $remote_product = $client->get_product($remote_product_id);
         if (is_wp_error($remote_product)) {
-            return ['has_conflict' => false, 'changed_fields' => [], 'remote_data' => null];
+            return ['has_conflict' => false, 'changed_fields' => [], 'remote_data' => null, 'error' => $remote_product->get_error_message()];
         }
 
         $last_known_hash = self::get_stored_hash($local_product_id, $store_url);
 
         if (!$last_known_hash) {
+            if ($settings['action_on_conflict'] === 'primary_wins') {
+                // No prior baseline means we cannot know which fields drifted.
+                // Let the engine perform a full repair before saving a baseline.
+                return ['has_conflict' => false, 'changed_fields' => [], 'remote_data' => $remote_product, 'baseline_missing' => true];
+            }
             self::store_hash($local_product_id, $store_url, $remote_product);
             return ['has_conflict' => false, 'changed_fields' => [], 'remote_data' => $remote_product];
         }
@@ -598,6 +603,7 @@ class WC_Multi_Store_Conflict_Detector {
         // Primary-wins mode: remote edits are overwritten by the next sync, so never block
         // on them and never ask a human to decide.
         if (WC_Multi_Store_Settings::is_primary_authoritative()) {
+            $settings['enabled'] = true;
             $settings['action_on_conflict'] = 'primary_wins';
         }
 

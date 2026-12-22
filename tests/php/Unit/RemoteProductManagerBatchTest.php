@@ -186,12 +186,12 @@ class RemoteProductManagerBatchTest extends WC_Multi_Store_TestCase
         $this->assertNull($result);
     }
 
-    public function test_find_remote_product_returns_first_result(): void
+    public function test_find_remote_product_rejects_duplicate_exact_skus(): void
     {
         $api = $this->createMockApi();
         $product = $this->createMockProduct('MULTI-RESULT');
 
-        // API returns multiple products — should use first one
+        // Ambiguous exact matches must never select an arbitrary product.
         $api->shouldReceive('get_products')->with('MULTI-RESULT', 'sku')->andReturn([
             ['id' => 10, 'sku' => 'MULTI-RESULT', 'name' => 'First Match'],
             ['id' => 20, 'sku' => 'MULTI-RESULT', 'name' => 'Second Match'],
@@ -199,9 +199,8 @@ class RemoteProductManagerBatchTest extends WC_Multi_Store_TestCase
 
         $result = $this->manager->find_remote_product($api, $product, 'sku');
 
-        $this->assertNotNull($result);
-        $this->assertEquals(10, $result['id']);
-        $this->assertEquals('First Match', $result['name']);
+        $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('remote_identity_mismatch', $result->get_error_code());
     }
 
     public function test_find_remote_product_without_store_url_skips_cache(): void
@@ -223,7 +222,7 @@ class RemoteProductManagerBatchTest extends WC_Multi_Store_TestCase
     public function test_find_remote_product_by_slug_without_store_url(): void
     {
         $api = $this->createMockApi();
-        $product = $this->createMockProduct('SKU-UNUSED', 'my-product-slug');
+        $product = $this->createMockProduct('', 'my-product-slug');
 
         $api->shouldReceive('get_products')->with('my-product-slug', 'slug')->andReturn([
             ['id' => 77, 'slug' => 'my-product-slug'],

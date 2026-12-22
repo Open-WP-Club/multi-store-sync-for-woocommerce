@@ -1374,8 +1374,8 @@ class AdminAjaxForceSyncTest extends WC_Multi_Store_TestCase
         $_POST = ['category_id' => '21'];
 
         $success = null;
-        Functions\when('wp_send_json_success')->alias(function ($data) use (&$success) { $success = $data; });
-        Functions\when('wp_send_json_error')->justReturn(null);
+        Functions\when('wp_send_json_success')->justReturn(null);
+        Functions\when('wp_send_json_error')->alias(function ($data) use (&$success) { $success = $data; });
 
         $this->makeAjax()->ajax_force_sync_by_category();
 
@@ -1385,6 +1385,8 @@ class AdminAjaxForceSyncTest extends WC_Multi_Store_TestCase
         $this->assertEquals(2, $success['products_found']);
         $this->assertEquals(0, $success['total_queued']);
         $this->assertEquals(2, $success['skipped']);
+        $this->assertTrue($success['no_active_stores']);
+        $this->assertStringContainsString('0 queued', $success['message']);
     }
 
     // ── ajax_sync_by_category ─────────────────────────────────────────────────

@@ -100,14 +100,19 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
         $product_id = $product->get_id();
         if (array_key_exists($product_id, self::$batch_cache[$store_url] ?? [])) {
             $cached = self::$batch_cache[$store_url][$product_id];
-            if ($cached === null) {
+            if ($cached === null && ($match_by === 'sku' || $product->get_sku() === '')) {
                 return null;
             }
             $search_value = $match_by === 'sku' ? $product->get_sku() : $product->get_slug();
-            if ($search_value !== '') {
-                WC_Multi_Store_Cache_Manager::update_remote_product_after_sync($store_url, $search_value, $match_by, $cached);
+            $sku = $product->get_sku();
+            // Prefetch may contain a stale stored ID. Send mismatches through
+            // the same identity validation as an ordinary live sync.
+            if ($cached !== null && ($sku === '' || ($cached['sku'] ?? null) === $sku)) {
+                if ($search_value !== '') {
+                    WC_Multi_Store_Cache_Manager::update_remote_product_after_sync($store_url, $search_value, $match_by, $cached);
+                }
+                return (object) $cached;
             }
-            return (object) $cached;
         }
 
         $remote_product = (new WC_Multi_Store_Remote_Product_Manager())->find_remote_product(
