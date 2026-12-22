@@ -73,6 +73,7 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 'fields' => 'ids',
                 'posts_per_page' => 100,
                 'paged' => $page++,
+                // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Operator-invoked audit must find products linked to this store; results are paginated.
                 'meta_key' => $meta_key,
                 'p' => isset($assoc_args['product']) ? absint($assoc_args['product']) : 0,
                 'orderby' => 'ID',

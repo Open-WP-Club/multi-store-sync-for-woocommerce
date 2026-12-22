@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.2
+
+- Document the paginated metadata lookup used by the manual link audit for WordPress code checks.
+
 ## 5.7.1
 
 - Apply category exclusions only to categories directly assigned to a product. Select each subcategory separately when it should also be excluded; sync preview and weekly verification follow the same rule.
