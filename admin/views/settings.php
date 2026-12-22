@@ -480,7 +480,7 @@ if (!defined('ABSPATH')) {
                     <th scope="row"><?php esc_html_e('Include Children', 'multi-store-sync-for-woocommerce'); ?></th>
                     <td>
                         <label>
-                            <input type="checkbox" id="wc-mss-cat-sync-children" checked>
+                            <input type="checkbox" id="wc-mss-cat-sync-children">
                             <?php esc_html_e('Also sync products in child categories', 'multi-store-sync-for-woocommerce'); ?>
                         </label>
                     </td>

@@ -1303,6 +1303,29 @@ class AdminAjaxForceSyncTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsStringIgnoringCase('No published products found', $error['message']);
     }
 
+    public function test_force_sync_by_category_reads_children_only_when_requested(): void
+    {
+        $term = new WP_Term();
+        $term->term_id = 12;
+        $term->name = 'Widgets';
+        Functions\when('get_term')->justReturn($term);
+        $calls = 0;
+        Functions\when('get_term_children')->alias(function () use (&$calls): array {
+            $calls++;
+            return [13];
+        });
+        Functions\when('wp_send_json_error')->justReturn(null);
+        Functions\when('wp_send_json_success')->justReturn(null);
+
+        $_POST = ['category_id' => '12'];
+        $this->makeAjax()->ajax_force_sync_by_category();
+        $this->assertSame(0, $calls);
+
+        $_POST['include_children'] = '1';
+        $this->makeAjax()->ajax_force_sync_by_category();
+        $this->assertSame(1, $calls);
+    }
+
     public function test_force_sync_by_category_happy_path_queues_all_products(): void
     {
         $this->mockWpdb();

@@ -113,6 +113,10 @@ if (!defined('ABSPATH')) {
                 }
                 ?>
             </select>
+            <label>
+                <input type="checkbox" id="wc-mss-force-sync-category-children">
+                <?php esc_html_e('Also sync products in child categories', 'multi-store-sync-for-woocommerce'); ?>
+            </label>
             <button type="button" class="button button-primary" id="wc-mss-force-sync-category-btn">
                 <?php esc_html_e('Force Full Sync', 'multi-store-sync-for-woocommerce'); ?>
             </button>

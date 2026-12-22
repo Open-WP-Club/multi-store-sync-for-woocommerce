@@ -39,6 +39,11 @@ $category_filter = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::build
 ]);
 $verification = new WP_Query(['post_type' => 'product', 'post__in' => [$products[0]->get_id()], 'tax_query' => $category_filter]);
 mss_catalog_check(count($verification->posts) === 1, 'Parent exclusion hid a child-only product from verification');
+wp_set_object_terms($products[1]->get_id(), [$parent['term_id']], 'product_cat');
+$parentOnly = WC_Multi_Store_Category_Sync::get_product_ids($parent['term_id'], false);
+$withChildren = WC_Multi_Store_Category_Sync::get_product_ids($parent['term_id'], true);
+mss_catalog_check(in_array($products[1]->get_id(), $parentOnly, true) && !in_array($products[0]->get_id(), $parentOnly, true), 'Category sync included a child-only product without the option');
+mss_catalog_check(in_array($products[0]->get_id(), $withChildren, true) && in_array($products[1]->get_id(), $withChildren, true), 'Category sync did not include both parent and child products when requested');
 WP_CLI::success('catalog: category exclusions match directly assigned categories');
 
 $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;

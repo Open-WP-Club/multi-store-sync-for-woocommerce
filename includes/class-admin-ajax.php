@@ -851,7 +851,8 @@ class WC_Multi_Store_Admin_Ajax {
             // Reuses WC_Multi_Store_Category_Sync's paginated fetch (5,000-row
             // chunks) instead of an unbounded posts_per_page => -1 query, which
             // could try to load an entire large category's product IDs in one go.
-            $product_ids = WC_Multi_Store_Category_Sync::get_product_ids($category_id, true);
+            $include_children = !empty($_POST['include_children']);
+            $product_ids = WC_Multi_Store_Category_Sync::get_product_ids($category_id, $include_children);
 
             if (empty($product_ids)) {
                 wp_send_json_error([
@@ -1387,7 +1388,7 @@ class WC_Multi_Store_Admin_Ajax {
                 var catId  = $link.data('category-id');
                 var catName = $link.data('category-name');
 
-                if (!confirm('<?php /* translators: Category name. */ echo esc_js(__('Sync all products in "%s" (and children) to all stores?', 'multi-store-sync-for-woocommerce')); ?>'.replace('%s', catName))) {
+                if (!confirm('<?php /* translators: Category name. */ echo esc_js(__('Sync products directly assigned to "%s" to all stores?', 'multi-store-sync-for-woocommerce')); ?>'.replace('%s', catName))) {
                     return;
                 }
 
@@ -1397,7 +1398,7 @@ class WC_Multi_Store_Admin_Ajax {
                     nonce:            nonce,
                     category_id:      catId,
                     sync_type:        'full_product',
-                    include_children: 1,
+                    include_children: 0,
                 }).then(function (data) {
                     $link.text('<?php echo esc_js(__('Queued', 'multi-store-sync-for-woocommerce')); ?>');
                     window.wcMssNotice(null, data.message, 'success');

@@ -624,6 +624,7 @@ const LOGS_HTML = `
 <input id="wc-mss-test-sku" value=" A1, ,B2 ,">
 <button id="wc-mss-force-sync-btn">Force</button><div id="wc-mss-force-sync-result" style="display:none"></div>
 <select id="wc-mss-category-select"><option value="">-</option><option value="3">Shoes</option></select>
+<input type="checkbox" id="wc-mss-force-sync-category-children">
 <button id="wc-mss-force-sync-category-btn">Force cat</button><div id="wc-mss-force-sync-category-result" style="display:none"></div>`;
 const LOGS_I18N = {
     confirm_clear_log: 'Clear log?', no_log_entries: 'No entries', failed_to_clear_logs: 'Could not clear',
@@ -771,7 +772,7 @@ test('force sync by category needs a category, then posts it', async () => {
     page.byId('wc-mss-category-select').value = '3';
     page.byId('wc-mss-force-sync-category-btn').dispatch('click');
     assert.equal(page.requests[0].action, 'wc_mss_force_sync_by_category');
-    assert.deepEqual(page.requests[0].data, { nonce: 'nonce-main', category_id: '3' });
+    assert.deepEqual(page.requests[0].data, { nonce: 'nonce-main', category_id: '3', include_children: '0' });
     assert.equal(page.byId('wc-mss-force-sync-category-btn').textContent, 'Queuing...');
 
     await page.ok(page.requests[0], { message: 'Queued 12' });
@@ -779,6 +780,11 @@ test('force sync by category needs a category, then posts it', async () => {
     assert.equal(page.lastNotice().level, 'success');
     assert.equal(page.byId('wc-mss-force-sync-category-btn').disabled, false);
     assert.equal(page.byId('wc-mss-force-sync-category-btn').textContent, 'Force full sync');
+
+    page.byId('wc-mss-force-sync-category-children').checked = true;
+    page.byId('wc-mss-force-sync-category-btn').dispatch('click');
+    assert.equal(page.requests[1].data.include_children, '1');
+    await page.ok(page.requests[1], { message: 'Queued' });
 });
 
 test('force sync by category failure is an error without the refresh hint', async () => {

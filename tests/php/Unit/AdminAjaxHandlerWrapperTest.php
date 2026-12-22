@@ -358,7 +358,7 @@ class AdminAjaxHandlerWrapperTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString("'.wc-mss-cat-row-sync'", $html);
         $this->assertStringContainsString("window.wcMssRequest('wc_mss_sync_by_category'", $html);
         $this->assertStringContainsString("sync_type:        'full_product'", $html);
-        $this->assertStringContainsString('include_children: 1', $html);
+        $this->assertStringContainsString('include_children: 0', $html);
         $this->assertStringContainsString('Queuing…', $html);
         $this->assertStringContainsString('Sync to stores', $html);
     }

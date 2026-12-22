@@ -1728,6 +1728,7 @@
                     wcMssAdminUI.response(new URLSearchParams({
                             action:      'wc_mss_force_sync_by_category',
                             category_id: categoryId,
+                            include_children: $('#wc-mss-force-sync-category-children').is(':checked') ? '1' : '0',
                             nonce:       wcMssAdmin.nonce
                         }))
                         .then(function(response) {

@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.3
+
+- Force Sync by Category now queues only directly assigned products by default; an option includes child categories. The category sync setting also defaults to direct products, and the query respects the selected option.
+
 ## 5.7.2
 
 - Document the paginated metadata lookup used by the manual link audit for WordPress code checks.

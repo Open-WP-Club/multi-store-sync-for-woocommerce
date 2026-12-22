@@ -51,6 +51,7 @@ class WC_Multi_Store_Category_Sync {
                     'field'    => 'term_id',
                     'terms'    => $term_ids,
                     'operator' => 'IN',
+                    'include_children' => false,
                 ]],
             ]);
 
