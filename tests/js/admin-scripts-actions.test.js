@@ -786,3 +786,23 @@ test('generate secret fills a 32 character value and is optional', () => {
     const bare = createPage({ html: '<button id="generate-secret">Gen</button>' });
     assert.doesNotThrow(() => bare.byId('generate-secret').click());
 });
+
+test('store diagnostic sends SKU and displays remote errors as text', async () => {
+    const page = createPage({ html: `
+      <details class="wc-mss-store-diagnostics" data-store-url="https://shop.test">
+        <input class="wc-mss-diagnostic-sku" value="85221-3">
+        <button id="diagnostic" class="wc-mss-diagnostic-btn" data-test="products">Test</button>
+        <div id="diagnostic-result" class="wc-mss-diagnostic-result"></div>
+      </details>` });
+    const button = page.byId('diagnostic');
+    button.click();
+    assert.equal(page.requests[0].action, 'wc_mss_store_diagnostic');
+    assert.equal(page.requests[0].data.sku, '85221-3');
+    assert.equal(button.disabled, true);
+    await page.ok(page.requests[0], { success: false, message: XSS, endpoint: '/wp-json/wc/v3/products', authentication: 'basic_auth', http_status: 403, error_code: 'woocommerce_rest_cannot_view' });
+    const result = page.byId('diagnostic-result');
+    assert.match(result.textContent, /HTTP: 403/);
+    assert.ok(result.textContent.includes(XSS));
+    assert.equal(result.innerHTMLWrites.length, 0);
+    assert.equal(button.disabled, false);
+});

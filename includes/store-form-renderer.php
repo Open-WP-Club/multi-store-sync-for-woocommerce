@@ -40,11 +40,20 @@ class WC_Multi_Store_Store_Form_Renderer {
                 </label>
             </th>
             <td>
+                <?php if ($is_edit && $store_url !== ''): ?>
+                <details class="wc-mss-edit-saved-field">
+                    <summary><?php esc_html_e('Saved — click to edit', 'multi-store-sync-for-woocommerce'); ?></summary>
+                    <fieldset disabled>
+                <?php endif; ?>
                 <input type="url" name="store_url" id="<?php echo esc_attr($prefix); ?>store_url" class="regular-text" required
                        value="<?php echo esc_attr($store_url); ?>"
                        <?php if (!$is_edit): ?>placeholder="https://example.com"<?php endif; ?>>
                 <?php if (!$is_edit): ?>
                 <p class="description"><?php esc_html_e('Enter the full URL of your WooCommerce store', 'multi-store-sync-for-woocommerce'); ?></p>
+                <?php endif; ?>
+                <?php if ($is_edit && $store_url !== ''): ?>
+                    </fieldset>
+                </details>
                 <?php endif; ?>
             </td>
         </tr>
@@ -56,6 +65,11 @@ class WC_Multi_Store_Store_Form_Renderer {
                 </label>
             </th>
             <td>
+                <?php if ($is_edit && !empty($store['consumer_key'])): ?>
+                <details class="wc-mss-edit-saved-field">
+                    <summary><?php esc_html_e('Saved — click to edit', 'multi-store-sync-for-woocommerce'); ?></summary>
+                    <fieldset disabled>
+                <?php endif; ?>
                 <input type="password" name="consumer_key" id="<?php echo esc_attr($prefix); ?>consumer_key" class="regular-text"
                        autocomplete="off"
                        <?php echo !$is_edit ? 'required' : ''; ?>
@@ -65,6 +79,10 @@ class WC_Multi_Store_Store_Form_Renderer {
                 </button>
                 <?php if ($is_edit): ?>
                 <p class="description"><?php esc_html_e('Leave blank to keep the saved key, or enter a new one to replace it.', 'multi-store-sync-for-woocommerce'); ?></p>
+                <?php endif; ?>
+                <?php if ($is_edit && !empty($store['consumer_key'])): ?>
+                    </fieldset>
+                </details>
                 <?php endif; ?>
             </td>
         </tr>
@@ -76,6 +94,11 @@ class WC_Multi_Store_Store_Form_Renderer {
                 </label>
             </th>
             <td>
+                <?php if ($is_edit && !empty($store['consumer_secret'])): ?>
+                <details class="wc-mss-edit-saved-field">
+                    <summary><?php esc_html_e('Saved — click to edit', 'multi-store-sync-for-woocommerce'); ?></summary>
+                    <fieldset disabled>
+                <?php endif; ?>
                 <input type="password" name="consumer_secret" id="<?php echo esc_attr($prefix); ?>consumer_secret" class="regular-text"
                        autocomplete="off"
                        <?php echo !$is_edit ? 'required' : ''; ?>
@@ -85,6 +108,10 @@ class WC_Multi_Store_Store_Form_Renderer {
                 </button>
                 <?php if ($is_edit): ?>
                 <p class="description"><?php esc_html_e('Leave blank to keep the saved secret, or enter a new one to replace it.', 'multi-store-sync-for-woocommerce'); ?></p>
+                <?php endif; ?>
+                <?php if ($is_edit && !empty($store['consumer_secret'])): ?>
+                    </fieldset>
+                </details>
                 <?php endif; ?>
             </td>
         </tr>
@@ -124,10 +151,19 @@ class WC_Multi_Store_Store_Form_Renderer {
                 <label for="<?php echo esc_attr($prefix); ?>wp_username"><?php esc_html_e('WordPress Username', 'multi-store-sync-for-woocommerce'); ?></label>
             </th>
             <td>
+                <?php if ($is_edit && !empty($store['wp_username'])): ?>
+                <details class="wc-mss-edit-saved-field">
+                    <summary><?php esc_html_e('Saved — click to edit', 'multi-store-sync-for-woocommerce'); ?></summary>
+                    <fieldset disabled>
+                <?php endif; ?>
                 <input type="text" name="wp_username" id="<?php echo esc_attr($prefix); ?>wp_username" class="regular-text"
                        autocomplete="off"
                        <?php if ($is_edit): ?>value="<?php echo esc_attr($store['wp_username'] ?? ''); ?>"<?php endif; ?>>
                 <p class="description"><?php esc_html_e('Admin username on the remote store', 'multi-store-sync-for-woocommerce'); ?></p>
+                <?php if ($is_edit && !empty($store['wp_username'])): ?>
+                    </fieldset>
+                </details>
+                <?php endif; ?>
             </td>
         </tr>
         <tr>
@@ -135,12 +171,21 @@ class WC_Multi_Store_Store_Form_Renderer {
                 <label for="<?php echo esc_attr($prefix); ?>wp_app_password"><?php esc_html_e('Application Password', 'multi-store-sync-for-woocommerce'); ?></label>
             </th>
             <td>
+                <?php if ($is_edit && !empty($store['wp_app_password'])): ?>
+                <details class="wc-mss-edit-saved-field">
+                    <summary><?php esc_html_e('Saved — click to edit', 'multi-store-sync-for-woocommerce'); ?></summary>
+                    <fieldset disabled>
+                <?php endif; ?>
                 <input type="password" name="wp_app_password" id="<?php echo esc_attr($prefix); ?>wp_app_password" class="regular-text"
                        autocomplete="off"
                        <?php if ($is_edit): ?>placeholder="<?php echo !empty($store['wp_app_password'] ?? '') ? esc_attr__('Already set — leave blank to keep', 'multi-store-sync-for-woocommerce') : ''; ?>"<?php endif; ?>>
                 <button type="button" class="button button-small wc-mss-toggle-password">
                     <?php esc_html_e('Show/Hide', 'multi-store-sync-for-woocommerce'); ?>
                 </button>
+                <?php if ($is_edit && !empty($store['wp_app_password'])): ?>
+                    </fieldset>
+                </details>
+                <?php endif; ?>
                 <?php if ($is_edit): ?>
                 <button type="button" class="button button-small" id="wc-mss-test-app-password-edit"
                         data-store-url="<?php echo esc_attr($store_url); ?>"

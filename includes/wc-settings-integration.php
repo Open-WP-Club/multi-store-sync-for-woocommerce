@@ -479,6 +479,14 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         $stores = WC_Multi_Store_Settings::get_stores();
         $existing_store = $stores[$original_url] ?? [];
 
+        // Closed saved fields are omitted from the form submission.
+        if (!isset($post['store_url'])) {
+            $store_url = $original_url;
+        }
+        if (!isset($post['wp_username'])) {
+            $wp_username = $existing_store['wp_username'] ?? '';
+        }
+
         $origin = static function (string $url): string {
             $parts = wp_parse_url($url);
             if (!is_array($parts) || empty($parts['host']) || empty($parts['scheme'])) {
@@ -1004,6 +1012,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             'force_sync_nonce' => wp_create_nonce('wc_mss_force_sync_all'),
             'health_check_nonce' => wp_create_nonce('wc_mss_run_health_check'),
             'single_store_nonce' => wp_create_nonce('wc_mss_check_single_store'),
+            'store_diagnostic_nonce' => wp_create_nonce('wc_mss_store_diagnostic'),
             'test_app_password_nonce' => wp_create_nonce('wc_mss_test_app_password'),
             'scan_categories_nonce' => wp_create_nonce('wc_mss_scan_categories'),
             'stop_sync_nonce' => wp_create_nonce('wc_mss_stop_sync'),

@@ -177,6 +177,24 @@ class StoreFormRendererTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString('placeholder=""', $none);
     }
 
+    public function test_saved_fields_are_collapsed_and_disabled_until_edited(): void
+    {
+        $store = ['consumer_key' => 'ck', 'consumer_secret' => 'cs', 'wp_username' => 'admin', 'wp_app_password' => 'password'];
+        $html = $this->capture(function () use ($store): void {
+            WC_Multi_Store_Store_Form_Renderer::render_core_fields('edit', $store, 'https://shop.test');
+            WC_Multi_Store_Store_Form_Renderer::render_app_password_fields('edit', $store, 'https://shop.test');
+        });
+
+        $this->assertSame(5, substr_count($html, '<details class="wc-mss-edit-saved-field">'));
+        $this->assertSame(5, substr_count($html, '<fieldset disabled>'));
+
+        $empty = $this->capture(function (): void {
+            WC_Multi_Store_Store_Form_Renderer::render_core_fields('add', [], '');
+            WC_Multi_Store_Store_Form_Renderer::render_app_password_fields('add', [], '');
+        });
+        $this->assertStringNotContainsString('wc-mss-edit-saved-field', $empty);
+    }
+
     // ─── render_app_password_fields ────────────────
 
     public function test_app_password_add_mode_has_no_saved_values_and_add_test_button(): void
@@ -209,6 +227,7 @@ class StoreFormRendererTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString('data-store-url="https://shop.test"', $html);
         $this->assertStringContainsString('data-saved-username="admin_user"', $html);
         $this->assertStringContainsString('id="wc-mss-test-app-password-edit-result"', $html);
+        $this->assertLessThan(strpos($html, 'id="wc-mss-test-app-password-edit"'), strrpos(substr($html, 0, strpos($html, 'id="wc-mss-test-app-password-edit"')), '</fieldset>'));
     }
 
     public function test_app_password_edit_mode_without_saved_password_flags_zero(): void

@@ -40,6 +40,13 @@
      */
     document.addEventListener('DOMContentLoaded', function() {
 
+        document.querySelectorAll('.wc-mss-edit-saved-field').forEach(function(details) {
+            var fieldset = details.querySelector('fieldset');
+            details.addEventListener('toggle', function() {
+                fieldset.disabled = !details.open;
+            });
+        });
+
         /**
          * Keyboard Shortcuts (Ctrl+S to save)
          */
@@ -247,6 +254,45 @@
                         btn.disabled = false;
                         btn.textContent = originalText;
                     }
+                });
+            });
+        });
+
+        document.querySelectorAll('.wc-mss-diagnostic-btn').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                var panel = btn.closest('.wc-mss-store-diagnostics');
+                var result = panel.querySelector('.wc-mss-diagnostic-result');
+                var sku = panel.querySelector('.wc-mss-diagnostic-sku');
+                var buttons = panel.querySelectorAll('.wc-mss-diagnostic-btn');
+                buttons.forEach(function(button) { button.disabled = true; });
+                result.textContent = __('Testing...', 'multi-store-sync-for-woocommerce');
+                ajax({
+                    url: wcMssAdmin.ajax_url,
+                    data: serialize({
+                        action: 'wc_mss_store_diagnostic',
+                        nonce: wcMssAdmin.store_diagnostic_nonce,
+                        store_url: panel.dataset.storeUrl,
+                        test: btn.dataset.test,
+                        sku: sku.value
+                    }),
+                    success: function(response) {
+                        if (!response.success) {
+                            result.textContent = wcMssAdminUI.message(response.data);
+                            return;
+                        }
+                        var data = response.data;
+                        var lines = [
+                            (data.success ? __('Passed', 'multi-store-sync-for-woocommerce') : __('Failed', 'multi-store-sync-for-woocommerce')) + ': ' + data.message,
+                            __('Endpoint', 'multi-store-sync-for-woocommerce') + ': ' + data.endpoint,
+                            __('Authentication', 'multi-store-sync-for-woocommerce') + ': ' + data.authentication
+                        ];
+                        if (data.http_status) lines.push('HTTP: ' + data.http_status);
+                        if (data.error_code) lines.push(__('Error code', 'multi-store-sync-for-woocommerce') + ': ' + data.error_code);
+                        result.style.whiteSpace = 'pre-line';
+                        result.textContent = lines.join('\n');
+                    },
+                    error: function() { result.textContent = __('Request failed', 'multi-store-sync-for-woocommerce'); },
+                    complete: function() { buttons.forEach(function(button) { button.disabled = false; }); }
                 });
             });
         });

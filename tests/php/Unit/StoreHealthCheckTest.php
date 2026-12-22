@@ -138,6 +138,9 @@ class StoreHealthCheckTest extends WC_Multi_Store_TestCase
 
         $this->assertFalse($result['healthy']);
         $this->assertEquals('fail', $result['checks']['connectivity']['status']);
+        $this->assertStringContainsString('WooCommerce API system status check failed', $result['message']);
+        $this->assertStringContainsString('Connection refused', $result['message']);
+        $this->assertStringContainsString('Application Password was not checked', $result['message']);
     }
 
     public function test_run_health_check_ssl_pass_for_https(): void

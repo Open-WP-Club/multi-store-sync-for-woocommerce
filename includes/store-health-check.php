@@ -33,6 +33,8 @@ class WC_Multi_Store_Health_Check {
         // Hook for single store health check
         add_action('wp_ajax_wc_mss_check_single_store', $this->ajax_check_single_store(...));
 
+        add_action('wp_ajax_wc_mss_store_diagnostic', $this->ajax_store_diagnostic(...));
+
         // AJAX endpoint for testing WP Application Password credentials
         add_action('wp_ajax_wc_mss_test_app_password', $this->ajax_test_app_password(...));
 
@@ -141,7 +143,14 @@ class WC_Multi_Store_Health_Check {
                     'status' => 'fail',
                     'message' => $response->get_error_message(),
                 ];
-                $result['message'] = $response->get_error_message();
+                $error_data = $response->get_error_data();
+                $http_status = is_array($error_data) && !empty($error_data['status']) ? (int) $error_data['status'] : 0;
+                $result['message'] = sprintf(
+                    /* translators: 1: HTTP status or empty string, 2: remote error message. */
+                    __('WooCommerce API system status check failed%1$s: %2$s. WordPress Application Password was not checked.', 'multi-store-sync-for-woocommerce'),
+                    $http_status ? ' (HTTP ' . $http_status . ')' : '',
+                    $response->get_error_message()
+                );
                 return $result;
             }
 
@@ -210,7 +219,7 @@ class WC_Multi_Store_Health_Check {
             $result['healthy'] = !$has_failures;
             $result['message'] = $has_failures
                 ? 'One or more checks failed'
-                : sprintf('All checks passed - Response time: %sms', $response_time);
+                : sprintf(__('WooCommerce API system status check passed (%sms). WordPress Application Password was not checked.', 'multi-store-sync-for-woocommerce'), $response_time);
 
         } catch (Exception $e) {
             $result['message'] = $e->getMessage();
@@ -418,6 +427,94 @@ class WC_Multi_Store_Health_Check {
         $this->track_failures($store_url, $result);
 
         return $result;
+    }
+
+    /** Run a read-only diagnostic using credentials saved for a configured store. */
+    public function ajax_store_diagnostic(): void {
+        if (!check_ajax_referer('wc_mss_store_diagnostic', 'nonce', false) || !current_user_can('manage_woocommerce')) {
+            wp_send_json_error(['message' => __('Access denied.', 'multi-store-sync-for-woocommerce')]);
+            return;
+        }
+        $url = isset($_POST['store_url']) && is_string($_POST['store_url']) ? esc_url_raw(wp_unslash($_POST['store_url'])) : '';
+        $type = isset($_POST['test']) && is_string($_POST['test']) ? sanitize_key(wp_unslash($_POST['test'])) : '';
+        $sku = isset($_POST['sku']) && is_string($_POST['sku']) ? sanitize_text_field(wp_unslash($_POST['sku'])) : '';
+        $store = WC_Multi_Store_Settings::get_store($url);
+        if (!$store || !WC_Multi_Store_Settings::is_safe_remote_url($url) || !in_array($type, ['products', 'system_status', 'wordpress'], true)) {
+            wp_send_json_error(['message' => __('Invalid store or diagnostic.', 'multi-store-sync-for-woocommerce')]);
+            return;
+        }
+
+        $details = [
+            'test' => $type,
+            'endpoint' => $type === 'wordpress' ? '/wp-json/wp/v2/users/me' : '/wp-json/wc/v3/' . $type,
+            'authentication' => $type === 'wordpress' ? 'WordPress Application Password' : WC_Multi_Store_Settings::get('auth_method', 'basic_auth'),
+            'success' => false,
+            'http_status' => null,
+            'error_code' => '',
+            'message' => '',
+        ];
+        if ($type === 'wordpress') {
+            $username = $store['wp_username'] ?? '';
+            $password = $store['wp_app_password'] ?? '';
+            if ($username === '' || $password === '') {
+                $details['message'] = __('WordPress username or Application Password is missing.', 'multi-store-sync-for-woocommerce');
+                wp_send_json_success($details);
+                return;
+            }
+            $settings = WC_Multi_Store_Settings::get_settings();
+            $response = wp_remote_get(rtrim($url, '/') . $details['endpoint'], [
+                'timeout' => 15,
+                'redirection' => 0,
+                'sslverify' => !($settings['disable_ssl_verification'] ?? false),
+                'headers' => ['Authorization' => 'Basic ' . base64_encode($username . ':' . $password)],
+            ]);
+            if (is_wp_error($response)) {
+                $details['error_code'] = sanitize_key($response->get_error_code());
+                $details['message'] = __('Connection failed. Check the server and TLS configuration.', 'multi-store-sync-for-woocommerce');
+            } else {
+                $details['http_status'] = (int) wp_remote_retrieve_response_code($response);
+                $body = json_decode(wp_remote_retrieve_body($response), true);
+                $details['success'] = $details['http_status'] === 200 && is_array($body) && !empty($body['id']);
+                $details['error_code'] = is_array($body) && is_string($body['code'] ?? null) ? sanitize_key($body['code']) : '';
+                $details['message'] = $details['success']
+                    ? __('Authentication succeeded. Media upload permission was not tested.', 'multi-store-sync-for-woocommerce')
+                    : __('WordPress authentication failed or returned an unexpected response.', 'multi-store-sync-for-woocommerce');
+            }
+        } else {
+            $api = WC_Multi_Store_API_Client::for_store($url, $store);
+            $params = $type === 'products' ? ['per_page' => 1] : [];
+            if ($type === 'products' && $sku !== '') {
+                $params['sku'] = $sku;
+            }
+            $response = $api->get($type, $params);
+            if (is_wp_error($response)) {
+                $error = $response->get_error_data();
+                $details['http_status'] = is_array($error) && isset($error['status']) ? (int) $error['status'] : null;
+                $remote_code = is_array($error) ? ($error['data']['code'] ?? '') : '';
+                $details['error_code'] = is_string($remote_code) && $remote_code !== '' ? sanitize_key($remote_code) : sanitize_key($response->get_error_code());
+                $message = $response->get_error_message();
+                foreach (['consumer_key', 'consumer_secret', 'wp_username', 'wp_app_password'] as $field) {
+                    if (!empty($store[$field]) && is_string($store[$field])) {
+                        $message = str_replace($store[$field], '[REDACTED]', $message);
+                    }
+                }
+                $details['message'] = WC_Multi_Store_API_Client::sanitize_error_message($message);
+            } elseif ($type === 'products' && !array_is_list($response)) {
+                $details['message'] = __('Unexpected product response; a list was expected.', 'multi-store-sync-for-woocommerce');
+            } else {
+                $details['success'] = true;
+                $details['message'] = $type === 'products'
+                    ? ($sku !== '' && count($response) === 0 ? __('Product access succeeded; no product matched this SKU.', 'multi-store-sync-for-woocommerce') : __('Product read access succeeded.', 'multi-store-sync-for-woocommerce'))
+                    : __('System status access succeeded.', 'multi-store-sync-for-woocommerce');
+            }
+        }
+        // Error codes originate remotely too; never reflect a stored credential.
+        foreach (['consumer_key', 'consumer_secret', 'wp_username', 'wp_app_password'] as $field) {
+            if (!empty($store[$field]) && is_string($store[$field]) && str_contains($details['error_code'], $store[$field])) {
+                $details['error_code'] = '';
+            }
+        }
+        wp_send_json_success($details);
     }
 
     /**

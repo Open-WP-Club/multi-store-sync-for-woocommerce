@@ -105,6 +105,14 @@ class StoresViewExclusionsExportTest extends WC_Multi_Store_TestCase
         );
     }
 
+    public function test_export_script_is_not_closed_before_its_code(): void
+    {
+        $html = $this->renderStoresView('Category');
+        $this->assertSame(1, preg_match('~<script>\s*\(function\(\).*?</script>~s', $html, $match));
+        $this->assertStringContainsString('var exclusionsData =', $match[0]);
+        $this->assertStringContainsString('URL.revokeObjectURL(url);', $match[0]);
+    }
+
     public function test_exclusions_export_json_still_parses_back_to_the_real_name(): void
     {
         $hostileName = '</script><script>alert(1)</script>';

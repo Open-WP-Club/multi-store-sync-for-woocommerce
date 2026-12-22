@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.4
+
+- Add per-store diagnostics for WooCommerce product access, system status and WordPress application password authentication, including optional SKU lookup and error details.
+- Protect saved store connection fields from accidental changes, clarify health check errors and fix the exclusions export script.
+
 ## 5.7.3
 
 - Force Sync by Category now queues only directly assigned products by default; an option includes child categories. The category sync setting also defaults to direct products, and the query respects the selected option.

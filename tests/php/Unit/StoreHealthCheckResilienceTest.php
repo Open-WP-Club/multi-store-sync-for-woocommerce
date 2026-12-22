@@ -342,4 +342,67 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
 
         $this->assertSame(1, $this->options['wc_mss_health_failure_counts']['https://a.example.com']);
     }
+    private function diagnosticStore(): void
+    {
+        $this->options['wc_multi_store_sync_stores'] = ['https://1.1.1.1' => [
+            'consumer_key' => 'ck_test', 'consumer_secret' => 'cs_secret',
+            'wp_username' => 'admin', 'wp_app_password' => 'saved password',
+        ]];
+        $this->options['wc_multi_store_sync_settings'] = ['auth_method' => 'basic_auth'];
+        WC_Multi_Store_Settings::clear_static_cache();
+        Functions\when('sanitize_key')->alias(fn($s) => preg_replace('/[^a-z0-9_\-]/', '', strtolower($s)));
+        Functions\when('sanitize_text_field')->alias(fn($s) => $s);
+        Functions\when('add_query_arg')->alias(fn($args, $url) => $url . '?' . http_build_query($args));
+        Functions\when('wp_remote_retrieve_headers')->justReturn(new \ArrayObject());
+    }
+
+    public function test_diagnostic_rejects_unauthorized_users_without_request(): void
+    {
+        $this->diagnosticStore();
+        Functions\when('current_user_can')->justReturn(false);
+        $_POST = ['store_url' => 'https://1.1.1.1', 'test' => 'products'];
+        (new WC_Multi_Store_Health_Check())->ajax_store_diagnostic();
+        $this->assertNotNull($this->json['error']);
+        $this->assertSame(0, $this->httpCalls);
+    }
+
+    public function test_diagnostic_rejects_unknown_store_without_request(): void
+    {
+        $this->diagnosticStore();
+        $_POST = ['store_url' => 'https://8.8.8.8', 'test' => 'products'];
+        (new WC_Multi_Store_Health_Check())->ajax_store_diagnostic();
+        $this->assertNotNull($this->json['error']);
+        $this->assertSame(0, $this->httpCalls);
+    }
+
+    public function test_diagnostic_reports_remote_product_permission_error_without_secrets(): void
+    {
+        $this->diagnosticStore();
+        $requested = '';
+        Functions\when('wp_remote_get')->alias(function ($url) use (&$requested) {
+            $requested = $url;
+            return ['response' => ['code' => 403], 'body' => json_encode(['code' => 'woocommerce_rest_cannot_view', 'message' => 'No access cs_secret'])];
+        });
+        $_POST = ['store_url' => 'https://1.1.1.1', 'test' => 'products', 'sku' => '85221-3'];
+        (new WC_Multi_Store_Health_Check())->ajax_store_diagnostic();
+        $result = $this->json['success'];
+        $this->assertFalse($result['success']);
+        $this->assertSame(403, $result['http_status']);
+        $this->assertSame('woocommerce_rest_cannot_view', $result['error_code']);
+        $this->assertStringContainsString('sku=85221-3', $requested);
+        $this->assertStringNotContainsString('cs_secret', json_encode($result));
+    }
+
+    public function test_wordpress_diagnostic_uses_saved_credentials_and_does_not_claim_media_permission(): void
+    {
+        $this->diagnosticStore();
+        $_POST = ['store_url' => 'https://1.1.1.1', 'test' => 'wordpress'];
+        (new WC_Multi_Store_Health_Check())->ajax_store_diagnostic();
+        $result = $this->json['success'];
+        $this->assertTrue($result['success']);
+        $this->assertSame(200, $result['http_status']);
+        $this->assertStringContainsString('Media upload permission was not tested', $result['message']);
+        $this->assertStringNotContainsString('saved password', json_encode($result));
+    }
+
 }
