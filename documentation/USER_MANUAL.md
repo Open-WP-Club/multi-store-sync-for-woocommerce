@@ -194,11 +194,12 @@ Prevent specific products from syncing to a store based on categories or tags.
 
 1. Edit the store
 2. Find **"Exclude Categories"** section
-3. Select categories to exclude (hold Ctrl/Cmd for multiple)
+3. Select categories to exclude, including each subcategory you want excluded
 4. Save changes
 
 **Effect:**
-- Products in excluded categories won't sync to this store
+- Products directly assigned to an excluded category won't sync to this store, even if they also belong to an allowed category
+- Excluding a parent does not automatically exclude products assigned only to its subcategories
 - Useful for specializing stores
 
 #### Excluding Tags

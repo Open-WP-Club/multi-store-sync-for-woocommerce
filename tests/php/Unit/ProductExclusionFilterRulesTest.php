@@ -2,7 +2,7 @@
 /**
  * Rule-evaluation edge cases for WC_Multi_Store_Product_Exclusion_Filter:
  * category hierarchy, type juggling in config values, tag/category isolation,
- * the single prepared term query, and reason reporting through ancestors.
+ * the single prepared term query, and reason reporting for directly assigned terms.
  */
 
 use Brain\Monkey\Functions;
@@ -59,12 +59,13 @@ class ProductExclusionFilterRulesTest extends WC_Multi_Store_TestCase
 
     // ── hierarchy ─────────────────────────────────────────────────
 
-    public function test_excluding_a_grandparent_category_excludes_products_in_the_grandchild(): void
+    public function test_excluding_a_parent_does_not_exclude_a_product_only_assigned_to_a_child(): void
     {
         $this->ancestors([30 => [20, 10]]);
 
-        $this->assertTrue(WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids([30], [], ['exclude_categories' => [10]]));
-        $this->assertTrue(WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids([30], [], ['exclude_categories' => [20]]));
+        $this->assertFalse(WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids([30], [], ['exclude_categories' => [10]]));
+        $this->assertFalse(WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids([30], [], ['exclude_categories' => [20]]));
+        $this->assertTrue(WC_Multi_Store_Product_Exclusion_Filter::should_exclude_by_ids([30, 10], [], ['exclude_categories' => [10]]));
     }
 
     public function test_excluding_a_child_does_not_exclude_products_only_in_the_parent(): void
@@ -209,22 +210,20 @@ class ProductExclusionFilterRulesTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString("'product_cat', 'product_tag'", $prepared[0][0]);
     }
 
-    public function test_should_exclude_resolves_ancestors_of_the_products_categories(): void
+    public function test_should_exclude_does_not_inherit_the_products_ancestor_categories(): void
     {
         $this->ancestors([30 => [20, 10]]);
         $this->mockTermQuery([30], []);
 
-        $this->assertTrue(WC_Multi_Store_Product_Exclusion_Filter::should_exclude($this->product(), ['exclude_categories' => [10]]));
+        $this->assertFalse(WC_Multi_Store_Product_Exclusion_Filter::should_exclude($this->product(), ['exclude_categories' => [10]]));
     }
 
-    public function test_term_ids_returned_as_strings_by_the_database_are_cast_before_ancestor_lookup(): void
+    public function test_term_ids_returned_as_strings_by_the_database_match_direct_exclusions(): void
     {
-        // $wpdb returns numeric strings; get_ancestors() has an int signature and
-        // the fixture is keyed by int, so a missed cast would drop the ancestors.
         $this->ancestors([30 => [10]]);
         $this->mockTermQuery([30], []);
 
-        $this->assertTrue(WC_Multi_Store_Product_Exclusion_Filter::should_exclude($this->product(), ['exclude_categories' => [10]]));
+        $this->assertTrue(WC_Multi_Store_Product_Exclusion_Filter::should_exclude($this->product(), ['exclude_categories' => [30]]));
     }
 
     public function test_product_with_no_matching_terms_is_not_excluded(): void
@@ -239,7 +238,7 @@ class ProductExclusionFilterRulesTest extends WC_Multi_Store_TestCase
 
     // ── get_exclusion_reasons() ───────────────────────────────────
 
-    public function test_reason_names_the_excluded_ancestor_not_the_products_own_category(): void
+    public function test_reason_does_not_name_an_unassigned_excluded_ancestor(): void
     {
         $this->ancestors([30 => [10]]);
         $this->mockTermQuery([30], []);
@@ -247,7 +246,7 @@ class ProductExclusionFilterRulesTest extends WC_Multi_Store_TestCase
 
         $reasons = WC_Multi_Store_Product_Exclusion_Filter::get_exclusion_reasons($this->product(), ['exclude_categories' => [10]]);
 
-        $this->assertSame(['Category: term-10-product_cat'], $reasons);
+        $this->assertSame([], $reasons);
     }
 
     public function test_reasons_are_empty_when_product_has_no_terms(): void
@@ -277,7 +276,7 @@ class ProductExclusionFilterRulesTest extends WC_Multi_Store_TestCase
     public function test_exclusion_decision_and_reasons_agree_for_a_resolvable_term(): void
     {
         $this->ancestors([30 => [10]]);
-        $this->mockTermQuery([30], [5]);
+        $this->mockTermQuery([30, 10], [5]);
         Functions\when('get_term')->alias(fn($id, $tax) => (object) ['name' => "$tax#$id"]);
 
         $config = ['exclude_categories' => [10], 'exclude_tags' => [5]];

@@ -28,6 +28,19 @@ if ($stage === 'target') {
     return;
 }
 
+$parent = wp_insert_term('MSS exclusion parent', 'product_cat');
+$child = wp_insert_term('MSS exclusion child', 'product_cat', ['parent' => $parent['term_id']]);
+wp_set_object_terms($products[0]->get_id(), [$child['term_id']], 'product_cat');
+$preview_all = WC_Multi_Store_Settings::get_sync_product_count();
+mss_catalog_check(WC_Multi_Store_Settings::get_sync_product_count([$parent['term_id']]) === $preview_all, 'Parent exclusion hid a child-only product from the sync preview');
+mss_catalog_check(WC_Multi_Store_Settings::get_sync_product_count([$child['term_id']]) === $preview_all - 1, 'Explicit child exclusion did not affect the sync preview');
+$category_filter = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::build_exclusion_tax_query([
+    ['exclude_categories' => [$parent['term_id']]],
+]);
+$verification = new WP_Query(['post_type' => 'product', 'post__in' => [$products[0]->get_id()], 'tax_query' => $category_filter]);
+mss_catalog_check(count($verification->posts) === 1, 'Parent exclusion hid a child-only product from verification');
+WP_CLI::success('catalog: category exclusions match directly assigned categories');
+
 $fetcher = WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher::class;
 $stores = WC_Multi_Store_Settings::get_active_stores();
 $store_url = 'http://target';
@@ -49,6 +62,16 @@ try {
         mss_catalog_check($id !== null, 'Remote index omitted a fixture');
         WC_Multi_Store_Remote_Product_Manager::save_remote_product_id($product->get_id(), $store_url, $id);
     }
+
+    $mismatchDetected = false;
+    try {
+        $fetcher::get_remote_product($products[0], $store_url, $stores[$store_url]);
+    } catch (Exception $exception) {
+        $mismatchDetected = str_contains($exception->getMessage(), 'Remote identity mismatch');
+    }
+    mss_catalog_check($mismatchDetected, 'Expected a stored remote ID with a different SKU to be rejected');
+    $products[0]->set_sku('MSS-CATALOG-1');
+    $products[0]->save();
 
     $fetch = static function () use ($products, $stores, $store_url, $fetcher): array {
         return array_map(static function (WC_Product $product) use ($stores, $store_url, $fetcher): array {

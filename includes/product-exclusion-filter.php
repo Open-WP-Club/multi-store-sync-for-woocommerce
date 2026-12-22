@@ -80,10 +80,8 @@ class WC_Multi_Store_Product_Exclusion_Filter {
     public static function should_exclude_by_ids(array $category_ids, array $tag_ids, array $store_config): bool {
         // Check excluded categories
         if (!empty($store_config['exclude_categories'])) {
-            $all_category_ids = self::expand_with_ancestors($category_ids);
-
             foreach (self::normalize_ids($store_config['exclude_categories']) as $excluded_cat_id) {
-                if (in_array($excluded_cat_id, $all_category_ids)) {
+                if (in_array($excluded_cat_id, $category_ids)) {
                     return true;
                 }
             }
@@ -121,10 +119,8 @@ class WC_Multi_Store_Product_Exclusion_Filter {
 
         // Check excluded categories
         if (!empty($store_config['exclude_categories']) && !empty($product_cats)) {
-            $all_cat_ids = self::expand_with_ancestors($product_cats);
-
             foreach (self::normalize_ids($store_config['exclude_categories']) as $excluded_cat_id) {
-                if (in_array($excluded_cat_id, $all_cat_ids)) {
+                if (in_array($excluded_cat_id, $product_cats)) {
                     $term = get_term($excluded_cat_id, 'product_cat');
                     if ($term && !is_wp_error($term)) {
                         $reasons[] = sprintf('Category: %s', $term->name);
@@ -147,25 +143,6 @@ class WC_Multi_Store_Product_Exclusion_Filter {
 
         return $reasons;
     }
-
-    /**
-     * Expand a list of category IDs with their ancestor category IDs, so that
-     * excluding a parent category also matches products filed under its children.
-     *
-     * @param int[] $category_ids
-     * @return int[]
-     */
-    private static function expand_with_ancestors(array $category_ids): array {
-        $all_ids = $category_ids;
-        foreach ($category_ids as $cat_id) {
-            $ancestors = get_ancestors((int) $cat_id, 'product_cat', 'taxonomy');
-            if ($ancestors) {
-                $all_ids = array_merge($all_ids, $ancestors);
-            }
-        }
-        return $all_ids;
-    }
-
 
     /**
      * Turn a configured exclusion list into positive integer term IDs.

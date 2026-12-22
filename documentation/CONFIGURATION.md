@@ -130,8 +130,8 @@ Configure which products to exclude from syncing to specific stores.
 1. Edit a store (**Stores** > **Edit**)
 2. Scroll to **"Exclude Categories"** section
 3. Select categories to exclude:
-   - Products in these categories won't sync to this store
-   - Multi-select: Hold Ctrl (Windows) or Cmd (Mac) to select multiple
+   - Products directly assigned to any selected category won't sync to this store
+   - Select subcategories separately; selecting a parent does not exclude them automatically
 4. Save changes
 
 **Example Use Case:**

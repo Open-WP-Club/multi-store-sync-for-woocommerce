@@ -448,6 +448,7 @@ class WC_Multi_Store_Settings {
                 'field' => 'term_id',
                 'terms' => $exclude_categories,
                 'operator' => 'NOT IN',
+                'include_children' => false,
             ];
         }
 

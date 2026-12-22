@@ -75,6 +75,7 @@ class WeeklyVerificationRemoteDataFetcherTest extends WC_Multi_Store_TestCase
                 $this->assertContains(10, $item['terms']);
                 $this->assertNotContains(5, $item['terms']);
                 $this->assertNotContains(15, $item['terms']);
+                $this->assertFalse($item['include_children']);
                 $found_cat = true;
             }
         }

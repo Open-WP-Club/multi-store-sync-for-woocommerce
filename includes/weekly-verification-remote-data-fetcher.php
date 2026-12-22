@@ -366,6 +366,7 @@ class WC_Multi_Store_Weekly_Verification_Remote_Data_Fetcher {
                 'field' => 'term_id',
                 'terms' => array_values($common_excluded_categories),
                 'operator' => 'NOT IN',
+                'include_children' => false,
             ];
         }
 

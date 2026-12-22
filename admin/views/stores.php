@@ -78,7 +78,7 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
                         $categories,
                         $edit_exc_cats,
                         __('Exclude Categories', 'multi-store-sync-for-woocommerce'),
-                        __('Products in selected categories will NOT be synced to this store.', 'multi-store-sync-for-woocommerce')
+                        __('Products directly assigned to selected categories will NOT be synced. Select each subcategory you also want to exclude.', 'multi-store-sync-for-woocommerce')
                     );
                     ?>
                 </div>
@@ -145,7 +145,7 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
                     $categories,
                     [],
                     __('Exclude Categories', 'multi-store-sync-for-woocommerce'),
-                    __('Products in selected categories will NOT be synced to this store.', 'multi-store-sync-for-woocommerce')
+                    __('Products directly assigned to selected categories will NOT be synced. Select each subcategory you also want to exclude.', 'multi-store-sync-for-woocommerce')
                 );
                 ?>
             </div>

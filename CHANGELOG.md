@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.1
+
+- Apply category exclusions only to categories directly assigned to a product. Select each subcategory separately when it should also be excluded; sync preview and weekly verification follow the same rule.
+
 ## 5.7.0
 
 - Use exact SKU as the primary product identity and validate saved remote IDs before product writes. Repair mismatched links when there is exactly one exact SKU match; stop for ambiguous or missing matches.
