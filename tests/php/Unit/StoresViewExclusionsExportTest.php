@@ -57,6 +57,9 @@ class StoresViewExclusionsExportTest extends WC_Multi_Store_TestCase
         Functions\when('wp_json_encode')->alias(static fn($data, $flags = 0) => json_encode($data, $flags));
         Functions\when('_n')->alias(static fn($single, $plural, $number) => ((int) $number === 1) ? $single : $plural);
         Functions\when('get_terms')->justReturn([]);
+        // The Health column asks the API monitor for problem stores.
+        Functions\when('get_option')->justReturn([]);
+        Functions\when('date_i18n')->justReturn('');
     }
 
     /** Render the stores view with one store whose excluded category has a hostile name. */

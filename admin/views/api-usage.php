@@ -69,20 +69,29 @@ $monitor_state = WC_Multi_Store_API_Monitor::get_state();
             };
             $wc_mss_window = static function (?array $window): string {
                 if (empty($window['calls'])) {
-                    return __('No calls', 'multi-store-sync-for-woocommerce');
+                    return esc_html__('No calls', 'multi-store-sync-for-woocommerce');
                 }
-                /* translators: 1: calls, 2: failed calls caused by the store, 3: other failed calls, 4: calls that needed a retry. */
-                return sprintf(__('%1$d calls, %2$d store errors, %3$d other errors, %4$d retried', 'multi-store-sync-for-woocommerce'), $window['calls'], $window['store_errors'], $window['errors'] - $window['store_errors'], $window['retried']);
+                /* translators: 1: calls, 2: failed calls caused by the store. */
+                $html = esc_html(sprintf(__('%1$d calls, %2$d errors', 'multi-store-sync-for-woocommerce'), $window['calls'], $window['store_errors']));
+                $extra = [];
+                if ($window['errors'] > $window['store_errors']) {
+                    /* translators: %d: failed calls caused by product data. */
+                    $extra[] = sprintf(__('%d data errors', 'multi-store-sync-for-woocommerce'), $window['errors'] - $window['store_errors']);
+                }
+                if ($window['retried'] > 0) {
+                    /* translators: %d: calls that needed a retry. */
+                    $extra[] = sprintf(__('%d retried', 'multi-store-sync-for-woocommerce'), $window['retried']);
+                }
+
+                return $extra === [] ? $html : $html . '<br><small>' . esc_html(implode(', ', $extra)) . '</small>';
             };
             $list_table = new WC_Multi_Store_Admin_List_Table('api-store-status', [
                 'api-store-status-store' => __('Store', 'multi-store-sync-for-woocommerce'),
                 'api-store-status-status' => __('Status', 'multi-store-sync-for-woocommerce'),
                 'api-store-status-hour' => __('Last hour', 'multi-store-sync-for-woocommerce'),
                 'api-store-status-day' => __('Last 24 hours', 'multi-store-sync-for-woocommerce'),
-                'api-store-status-latency' => __('Avg response (1 h / usual)', 'multi-store-sync-for-woocommerce'),
-                'api-store-status-success' => __('Last success', 'multi-store-sync-for-woocommerce'),
-                'api-store-status-error' => __('Last error', 'multi-store-sync-for-woocommerce'),
-                'api-store-status-remote' => __('Remote store', 'multi-store-sync-for-woocommerce'),
+                'api-store-status-latency' => __('Response time', 'multi-store-sync-for-woocommerce'),
+                'api-store-status-problems' => __('Problems', 'multi-store-sync-for-woocommerce'),
             ], array_map(static fn($url, $row) => $row + ['store_url' => $url], array_keys($store_overview), $store_overview), static function (array $row) use ($wc_mss_since, $wc_mss_window): void {
                 $status_labels = [
                     'ok' => __('OK', 'multi-store-sync-for-woocommerce'),
@@ -96,72 +105,74 @@ $monitor_state = WC_Multi_Store_API_Monitor::get_state();
                 <td>
                     <strong><?php echo esc_html($row['name'] !== '' ? $row['name'] : (string) wp_parse_url($row['store_url'], PHP_URL_HOST)); ?></strong>
                     <br><small><?php echo esc_html($row['store_url']); ?></small>
+                    <?php if (!empty($row['versions'])): ?>
+                        <br><small class="description"><?php echo esc_html(implode(' · ', array_map(static fn($name, $version) => $name . ' ' . $version, array_keys($row['versions']), $row['versions']))); ?></small>
+                    <?php endif; ?>
                 </td>
                 <td>
                     <span class="wc-mss-api-status wc-mss-api-status-<?php echo esc_attr($status); ?>"><?php echo esc_html($status_labels[$status]); ?></span>
-                    <?php if (!empty($row['circuit']['open'])): ?>
+                    <br><small>
+                        <?php
+                        if (!empty($row['circuit']['open'])) {
+                            /* translators: %d: minutes until syncing resumes. */
+                            printf(esc_html__('Syncing paused, resumes in ~%d min', 'multi-store-sync-for-woocommerce'), (int) ceil($row['circuit']['seconds_remaining'] / 60));
+                        } else {
+                            /* translators: %s: time since the last successful call, e.g. "5 mins ago". */
+                            printf(esc_html__('Last success: %s', 'multi-store-sync-for-woocommerce'), esc_html($wc_mss_since($row['events']['last_success_at'] ?? null)));
+                        }
+                        ?>
+                    </small>
+                    <form method="post" action="" class="wc-mss-api-reset">
+                        <?php wp_nonce_field('wc_mss_reset_store'); ?>
+                        <input type="hidden" name="store_url" value="<?php echo esc_attr($row['store_url']); ?>">
+                        <button type="submit" name="wc_mss_reset_store" class="button button-small" title="<?php esc_attr_e('Close the circuit breaker, clear alerts and test reading and writing now. Use it after fixing credentials, the firewall or the store URL.', 'multi-store-sync-for-woocommerce'); ?>">
+                            <?php esc_html_e('Reset & test', 'multi-store-sync-for-woocommerce'); ?>
+                        </button>
+                    </form>
+                </td>
+                <td><?php echo wp_kses($wc_mss_window($row['hour']), ['br' => [], 'small' => []]); ?></td>
+                <td><?php echo wp_kses($wc_mss_window($row['day']), ['br' => [], 'small' => []]); ?></td>
+                <td>
+                    <?php echo esc_html(!empty($row['hour']['avg_ms']) ? number_format($row['hour']['avg_ms']) . ' ms' : '—'); ?>
+                    <?php if (!empty($row['baseline']['avg_ms'])): ?>
                         <br><small><?php
-                        /* translators: %d: minutes until syncing resumes. */
-                        printf(esc_html__('Circuit open, resumes in ~%d min', 'multi-store-sync-for-woocommerce'), (int) ceil($row['circuit']['seconds_remaining'] / 60));
-                        ?></small>
-                    <?php elseif (!empty($row['circuit']['consecutive_errors'])): ?>
-                        <br><small><?php
-                        /* translators: %d: consecutive failed queue items. */
-                        printf(esc_html__('%d consecutive failures', 'multi-store-sync-for-woocommerce'), (int) $row['circuit']['consecutive_errors']);
+                        /* translators: %s: usual response time, e.g. "120 ms". */
+                        printf(esc_html__('usually %s', 'multi-store-sync-for-woocommerce'), esc_html(number_format($row['baseline']['avg_ms']) . ' ms'));
                         ?></small>
                     <?php endif; ?>
-                    <?php if (!empty($row['reasons'])): ?>
+                </td>
+                <td>
+                    <?php
+                    $problems = $row['reasons'];
+                    if ($row['write_ok'] === false) {
+                        $problems[] = __('The API key is read-only.', 'multi-store-sync-for-woocommerce');
+                    }
+                    if (!empty($row['version_change']) && (time() - (int) $row['version_change']['at']) < 7 * DAY_IN_SECONDS) {
+                        /* translators: 1: version changes, 2: elapsed time. */
+                        $problems[] = sprintf(__('Remote store updated %2$s ago: %1$s', 'multi-store-sync-for-woocommerce'), $row['version_change']['summary'], human_time_diff((int) $row['version_change']['at']));
+                    }
+                    ?>
+                    <?php if ($problems !== []): ?>
                         <ul class="wc-mss-api-reasons">
-                            <?php foreach ($row['reasons'] as $reason): ?>
-                                <li><?php echo esc_html($reason); ?></li>
+                            <?php foreach (array_unique($problems) as $problem): ?>
+                                <li><?php echo esc_html($problem); ?></li>
                             <?php endforeach; ?>
                         </ul>
                     <?php endif; ?>
-                </td>
-                <td><?php echo esc_html($wc_mss_window($row['hour'])); ?></td>
-                <td>
-                    <?php echo esc_html($wc_mss_window($row['day'])); ?>
-                    <?php if (!empty($row['top_errors'])): ?>
-                        <br><small><?php echo esc_html(implode(', ', array_map(static fn($e) => $e['code'] . ' ×' . $e['count'], $row['top_errors']))); ?></small>
-                    <?php endif; ?>
-                </td>
-                <td>
-                    <?php
-                    echo esc_html(!empty($row['hour']['avg_ms']) ? number_format($row['hour']['avg_ms']) . ' ms' : '—');
-                    echo ' / ';
-                    echo esc_html(!empty($row['baseline']['avg_ms']) ? number_format($row['baseline']['avg_ms']) . ' ms' : '—');
-                    ?>
-                </td>
-                <td><?php echo esc_html($wc_mss_since($row['events']['last_success_at'] ?? null)); ?></td>
-                <td>
                     <?php if ($last_error): ?>
-                        <?php echo esc_html($wc_mss_since($last_error['created_at'])); ?>
-                        <br><code><?php echo esc_html(trim(($last_error['method'] ?? '') . ' ' . ($last_error['endpoint'] ?? ''))); ?></code>
-                        <?php if (!empty($last_error['status_code']) || !empty($last_error['error_code'])): ?>
-                            <code><?php echo esc_html(trim((!empty($last_error['status_code']) ? 'HTTP ' . $last_error['status_code'] : '') . ' ' . ($last_error['error_code'] ?? ''))); ?></code>
+                        <small>
+                            <?php
+                            /* translators: %s: time since the error, e.g. "5 mins ago". */
+                            printf(esc_html__('Last error %s:', 'multi-store-sync-for-woocommerce'), esc_html($wc_mss_since($last_error['created_at'])));
+                            ?>
+                            <code><?php echo esc_html(trim(($last_error['method'] ?? '') . ' ' . ($last_error['endpoint'] ?? '') . (!empty($last_error['status_code']) ? ' · HTTP ' . $last_error['status_code'] : '') . (!empty($last_error['error_code']) ? ' · ' . $last_error['error_code'] : ''))); ?></code>
+                        </small>
+                        <?php if ($problems === []): ?>
+                            <br><small><?php echo esc_html(mb_substr((string) $last_error['error_message'], 0, 200)); ?></small>
                         <?php endif; ?>
-                        <br><small><?php echo esc_html(mb_substr((string) $last_error['error_message'], 0, 200)); ?></small>
-                    <?php else: ?>
+                    <?php elseif ($problems === []): ?>
                         —
                     <?php endif; ?>
-                </td>
-                <td>
-                    <?php
-                    if (!empty($row['versions'])) {
-                        echo esc_html(implode(', ', array_map(static fn($name, $version) => $name . ' ' . $version, array_keys($row['versions']), $row['versions'])));
-                    } else {
-                        echo '—';
-                    }
-                    if (!empty($row['version_change']) && (time() - (int) $row['version_change']['at']) < 7 * DAY_IN_SECONDS) {
-                        echo '<br><small><strong>';
-                        /* translators: 1: version changes, 2: elapsed time. */
-                        printf(esc_html__('Updated %2$s ago: %1$s', 'multi-store-sync-for-woocommerce'), esc_html($row['version_change']['summary']), esc_html(human_time_diff((int) $row['version_change']['at'])));
-                        echo '</strong></small>';
-                    }
-                    if ($row['write_ok'] === false) {
-                        echo '<br><small><strong>' . esc_html__('API key is read-only', 'multi-store-sync-for-woocommerce') . '</strong></small>';
-                    }
-                    ?>
                 </td>
                 <?php
             });
@@ -171,6 +182,8 @@ $monitor_state = WC_Multi_Store_API_Monitor::get_state();
             <p><?php esc_html_e('No active stores.', 'multi-store-sync-for-woocommerce'); ?></p>
         <?php endif; ?>
     </div>
+
+    <h2><?php esc_html_e('API Usage', 'multi-store-sync-for-woocommerce'); ?></h2>
 
     <!-- Filters -->
     <div class="wc-mss-filters wc-mss-toolbar">

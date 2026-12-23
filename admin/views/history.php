@@ -273,8 +273,8 @@ $table_size_formatted = size_format($table_size, 2);
                 <small>ID: <?php echo esc_html($record['product_id']); ?> | SKU: <?php echo esc_html($record['product_sku']); ?></small>
             </td>
             <td><?php echo esc_html(parse_url($record['store_url'], PHP_URL_HOST)); ?></td>
-            <td><?php echo esc_html($record['sync_type']); ?></td>
-            <td><?php echo esc_html($record['sync_source']); ?></td>
+            <td><?php echo esc_html(WC_Multi_Store_Sync_Type_Options::label((string) $record['sync_type'])); ?></td>
+            <td><?php echo esc_html(WC_Multi_Store_Sync_Type_Options::humanize((string) $record['sync_source'])); ?></td>
             <td>
                 <?php if ($record['status'] === 'success'): ?>
                     <strong><?php esc_html_e('Success', 'multi-store-sync-for-woocommerce'); ?></strong>
@@ -303,7 +303,7 @@ $table_size_formatted = size_format($table_size, 2);
         ], $stats['by_type'], static function (array $type_stat): void {
 
             ?>
-            <td><?php echo esc_html($type_stat['sync_type']); ?></td>
+            <td><?php echo esc_html(WC_Multi_Store_Sync_Type_Options::label((string) $type_stat['sync_type'])); ?></td>
             <td><?php echo number_format($type_stat['count']); ?></td>
             <td><?php echo number_format($type_stat['successful']); ?></td>
             <td><?php echo esc_html(round($type_stat['avg_duration_ms'])); ?>ms</td>

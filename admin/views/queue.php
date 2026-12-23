@@ -91,8 +91,8 @@ if (!defined('ABSPATH')) {
                                 <span class="description"><?php esc_html_e('Deleted', 'multi-store-sync-for-woocommerce'); ?></span>
                             <?php endif; ?>
                         </td>
-                        <td><small><?php echo esc_html($item['store_url']); ?></small></td>
-                        <td><small><?php echo esc_html($item['sync_type']); ?></small></td>
+                        <td><span title="<?php echo esc_attr($item['store_url']); ?>"><?php echo esc_html((string) (wp_parse_url($item['store_url'], PHP_URL_HOST) ?: $item['store_url'])); ?></span></td>
+                        <td><?php echo esc_html(WC_Multi_Store_Sync_Type_Options::label((string) $item['sync_type'])); ?></td>
                         <td>
                             <?php
                             $status_labels = [
@@ -103,9 +103,18 @@ if (!defined('ABSPATH')) {
                             ];
                             ?>
                             <span><?php echo esc_html($status_labels[$item['status']] ?? $item['status']); ?></span>
-                            <?php if ($item['status'] === 'failed' && !empty($item['last_error'])): ?>
+                            <?php if ($item['status'] === 'pending' && WC_Multi_Store_Circuit_Breaker::is_open($item['store_url'])): ?>
+                                <br><small><?php esc_html_e('Paused: the store is failing. See API Usage → Store API Status.', 'multi-store-sync-for-woocommerce'); ?></small>
+                            <?php endif; ?>
+                            <?php if (in_array($item['status'], ['failed', 'pending'], true) && !empty($item['last_error'])): ?>
                                 <br><small class="wc-mss-error-details">
-                                    <?php echo esc_html($item['last_error']); ?>
+                                    <?php
+                                    if ($item['status'] === 'pending') {
+                                        esc_html_e('Last attempt:', 'multi-store-sync-for-woocommerce');
+                                        echo ' ';
+                                    }
+                                    echo esc_html($item['last_error']);
+                                    ?>
                                 </small>
                             <?php endif; ?>
                         </td>

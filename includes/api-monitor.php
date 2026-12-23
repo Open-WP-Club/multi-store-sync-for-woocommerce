@@ -275,6 +275,11 @@ class WC_Multi_Store_API_Monitor {
         foreach ($stores as $store_url => $config) {
             $store_state = $state['stores'][$store_url] ?? [];
             $stats = $hour[$store_url] ?? null;
+            // After a manual reset, judge only the calls made since then.
+            $since_reset = time() - (int) ($store_state['reset_at'] ?? 0);
+            if ($since_reset < HOUR_IN_SECONDS) {
+                $stats = WC_Multi_Store_API_Usage_Tracker::get_store_window_stats(max(60, $since_reset))[$store_url] ?? null;
+            }
 
             $probe = null;
             if (self::needs_probe($store_url, $stats, $store_state)) {
@@ -405,6 +410,69 @@ class WC_Multi_Store_API_Monitor {
     }
 
     // ------------------------------------------------------------------
+    // Manual reset
+    // ------------------------------------------------------------------
+
+    /**
+     * Reset a store after a fix: close its circuit, forget its incident and
+     * alert throttles, then test it at once (one read and one write check)
+     * and re-evaluate every store, so the panel shows the result now.
+     *
+     * @param string $store_url Store URL
+     * @param array $config Store configuration
+     * @return array{read:bool|WP_Error, write:bool|WP_Error, status:string, reasons:string[]}
+     */
+    public function reset_and_test(string $store_url, array $config): array {
+        WC_Multi_Store_Circuit_Breaker::reset($store_url);
+
+        $incidents = self::get_incidents();
+        if (isset($incidents[$store_url])) {
+            unset($incidents[$store_url]);
+            update_option(self::INCIDENT_OPTION, $incidents, true);
+        }
+        foreach (['auth', 'waf', 'redirect', 'circuit_open', 'read_only', 'down', 'degraded'] as $kind) {
+            delete_transient('wc_mss_alert_' . md5($store_url . '|' . $kind));
+        }
+        self::$raised = [];
+
+        $client = WC_Multi_Store_API_Client::for_store($store_url, $config);
+        $read = $client->probe();
+        $write = is_wp_error($read) ? $read : $client->check_write_access();
+
+        $state = self::get_state();
+        $store_state = $state['stores'][$store_url] ?? [];
+        if (!is_wp_error($write)) {
+            $store_state['write_ok'] = true;
+            $store_state['write_error'] = '';
+        } elseif (WC_Multi_Store_API_Client::error_category($write) === 'auth_error') {
+            $store_state['write_ok'] = false;
+            $store_state['write_error'] = mb_substr($write->get_error_message(), 0, 300);
+        }
+        $store_state['last_probe_at'] = time();
+        $store_state['reset_at'] = time();
+        // Judge the store from this test, not from errors recorded before the fix.
+        $store_state['status'] = is_wp_error($write) ? 'down' : 'ok';
+        $store_state['reasons'] = is_wp_error($write) ? [$write->get_error_message()] : [];
+        $store_state['checked_at'] = time();
+        $state['stores'][$store_url] = $store_state;
+        self::save_state($state);
+
+        WC_Multi_Store_Logger::write(sprintf(
+            'Store %s reset and tested: read %s, write %s.',
+            $store_url,
+            is_wp_error($read) ? 'failed (' . $read->get_error_message() . ')' : 'ok',
+            is_wp_error($write) ? 'failed (' . $write->get_error_message() . ')' : 'ok'
+        ), is_wp_error($write) ? 'warning' : 'info');
+
+        return [
+            'read' => $read,
+            'write' => $write,
+            'status' => $store_state['status'],
+            'reasons' => $store_state['reasons'],
+        ];
+    }
+
+    // ------------------------------------------------------------------
     // State
     // ------------------------------------------------------------------
 
@@ -455,6 +523,8 @@ class WC_Multi_Store_API_Monitor {
             if (!empty($circuit['open']) || $incident) {
                 $live = self::evaluate(null, null, $circuit, $incident, null, $store_state);
                 $status = 'down';
+                // The stored circuit reason has an older countdown; keep the live one.
+                $reasons = array_filter($reasons, static fn($r) => !str_starts_with((string) $r, 'Syncing is paused by the circuit breaker'));
                 $reasons = array_values(array_unique(array_merge($live['reasons'], $reasons)));
             }
 

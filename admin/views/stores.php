@@ -196,19 +196,31 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
             <div id="wc-mss-health-check-result"></div>
         </p>
         <?php
+        $api_problems = WC_Multi_Store_API_Monitor::get_problem_stores();
         $list_table = new WC_Multi_Store_Admin_List_Table('stores', [
-            'stores-store-url' => __('Store URL', 'multi-store-sync-for-woocommerce'),
+            'stores-store-url' => __('Store', 'multi-store-sync-for-woocommerce'),
             'stores-status' => __('Status', 'multi-store-sync-for-woocommerce'),
+            // The Check button's script writes into this third column.
             'stores-health' => __('Health', 'multi-store-sync-for-woocommerce'),
             'stores-exclusions' => __('Exclusions', 'multi-store-sync-for-woocommerce'),
-            'stores-added-date' => __('Added Date', 'multi-store-sync-for-woocommerce'),
             'stores-actions' => __('Actions', 'multi-store-sync-for-woocommerce')
-        ], array_map(static fn($key, $value): array => ['key' => $key, 'value' => $value], array_keys($stores), array_values($stores)), static function (array $row) use ($total_products): void {
+        ], array_map(static fn($key, $value): array => ['key' => $key, 'value' => $value], array_keys($stores), array_values($stores)), static function (array $row) use ($total_products, $api_problems): void {
             $url = $row['key'];
             $store = $row['value'];
             ?>
             <td>
-                <strong><?php echo esc_html($url); ?></strong>
+                <?php if (!empty($store['name'])): ?>
+                    <strong><?php echo esc_html($store['name']); ?></strong><br>
+                    <small><?php echo esc_html($url); ?></small>
+                <?php else: ?>
+                    <strong><?php echo esc_html($url); ?></strong>
+                <?php endif; ?>
+                <?php if (isset($store['added_date'])): ?>
+                    <br><small class="description"><?php
+                    /* translators: %s: date the store was added. */
+                    printf(esc_html__('Added %s', 'multi-store-sync-for-woocommerce'), esc_html(date_i18n(get_option('date_format'), strtotime($store['added_date']))));
+                    ?></small>
+                <?php endif; ?>
             </td>
             <td>
                 <?php
@@ -218,12 +230,23 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
             </td>
             <td>
                 <?php
+                if (isset($api_problems[$url])) {
+                    $problem = $api_problems[$url];
+                    printf(
+                        '<span class="wc-mss-api-status wc-mss-api-status-%1$s">%2$s</span> <a href="%3$s"><small>%4$s</small></a><br><small>%5$s</small><br>',
+                        esc_attr($problem['status']),
+                        esc_html($problem['status'] === 'down' ? __('Failing', 'multi-store-sync-for-woocommerce') : __('Degraded', 'multi-store-sync-for-woocommerce')),
+                        esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=api-usage#wc-mss-store-status')),
+                        esc_html__('Details & reset', 'multi-store-sync-for-woocommerce'),
+                        esc_html(mb_substr($problem['reason'], 0, 160))
+                    );
+                }
                 if (isset($store['health_status'])) {
                     $health = $store['health_status'];
                     echo esc_html($health['message']);
                     /* translators: %s: date and time of the last health check. */
                     echo '<br><small>' . sprintf(esc_html__('Last: %s', 'multi-store-sync-for-woocommerce'), esc_html($health['checked_at'])) . '</small>';
-                } else {
+                } elseif (!isset($api_problems[$url])) {
                     esc_html_e('Not checked', 'multi-store-sync-for-woocommerce');
                 }
                 ?>
@@ -255,7 +278,6 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
                 }
                 ?>
             </td>
-            <td><?php echo isset($store['added_date']) ? esc_html(date('M j, Y', strtotime($store['added_date']))) : '-'; ?></td>
             <td>
                 <a href="<?php echo esc_url(add_query_arg('edit_store', urlencode($url))); ?>" class="button button-small">
                     <?php esc_html_e('Edit', 'multi-store-sync-for-woocommerce'); ?>

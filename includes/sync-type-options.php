@@ -28,6 +28,34 @@ class WC_Multi_Store_Sync_Type_Options {
      * @param string               $selected Currently selected value; pass '' to leave
      *                                        none pre-selected (browser defaults to the first option).
      */
+    /**
+     * Readable label for a stored sync type, for lists such as the queue
+     * and sync history. Unknown values are shown as words.
+     */
+    public static function label(string $sync_type): string {
+        $labels = [
+            'full_product' => __('Full product', 'multi-store-sync-for-woocommerce'),
+            'price_quantity_categories' => __('Price, quantity & categories', 'multi-store-sync-for-woocommerce'),
+            'price_quantity' => __('Price & quantity', 'multi-store-sync-for-woocommerce'),
+            'quantity' => __('Quantity', 'multi-store-sync-for-woocommerce'),
+            'delete_product' => __('Delete product', 'multi-store-sync-for-woocommerce'),
+            'delete_variation' => __('Delete variation', 'multi-store-sync-for-woocommerce'),
+            'delete_orphan' => __('Delete orphan', 'multi-store-sync-for-woocommerce'),
+            'restore_product' => __('Restore product', 'multi-store-sync-for-woocommerce'),
+            'status_change' => __('Status change', 'multi-store-sync-for-woocommerce'),
+            'stock_correction' => __('Stock correction', 'multi-store-sync-for-woocommerce'),
+        ];
+
+        return $labels[$sync_type] ?? self::humanize($sync_type);
+    }
+
+    /**
+     * stock_change → "Stock change".
+     */
+    public static function humanize(string $value): string {
+        return $value === '' ? '—' : ucfirst(str_replace(['_', '-'], ' ', $value));
+    }
+
     public static function render(array $options, string $selected = ''): void {
         foreach ($options as $value => $label) {
             printf(

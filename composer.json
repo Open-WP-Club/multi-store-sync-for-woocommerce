@@ -38,14 +38,30 @@
     "scripts": {
         "test": "phpunit",
         "test:coverage": "phpunit --coverage-html coverage",
-        "lint": "parallel-lint --exclude vendor .",
+        "lint": "parallel-lint --exclude vendor --exclude node_modules .",
         "phpstan": "phpstan analyse --memory-limit=2G",
-        "phpcs": "phpcs"
+        "phpcs": "phpcs",
+        "check": [
+            "@lint",
+            "@phpstan",
+            "@phpcs",
+            "@test",
+            "npm test --silent"
+        ],
+        "post-install-cmd": [
+            "[ ! -d .git ] || git config core.hooksPath .githooks"
+        ],
+        "post-update-cmd": [
+            "[ ! -d .git ] || git config core.hooksPath .githooks"
+        ]
     },
     "config": {
         "allow-plugins": {
             "dealerdirect/phpcodesniffer-composer-installer": true,
             "phpstan/extension-installer": true
         }
+    },
+    "scripts-descriptions": {
+        "check": "Run the CI checks: syntax, PHPStan, PHPCS, PHPUnit and the JS tests."
     }
 }

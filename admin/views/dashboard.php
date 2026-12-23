@@ -43,7 +43,27 @@ foreach ($stores as $store) {
                 </tr>
                 <tr>
                     <td><?php esc_html_e('Stores', 'multi-store-sync-for-woocommerce'); ?></td>
-                    <td><strong><?php echo esc_html($active_count); ?></strong> / <?php echo esc_html(count($stores)); ?> <?php esc_html_e('active', 'multi-store-sync-for-woocommerce'); ?></td>
+                    <td>
+                        <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=stores')); ?>"><strong><?php echo esc_html($active_count); ?></strong> / <?php echo esc_html(count($stores)); ?> <?php esc_html_e('active', 'multi-store-sync-for-woocommerce'); ?></a>
+                    </td>
+                </tr>
+                <?php
+                $wc_mss_problems = WC_Multi_Store_API_Monitor::get_problem_stores();
+                $wc_mss_api_url = admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=api-usage#wc-mss-store-status');
+                ?>
+                <tr>
+                    <td><?php esc_html_e('Store API', 'multi-store-sync-for-woocommerce'); ?></td>
+                    <td>
+                        <?php if ($wc_mss_problems === []): ?>
+                            <span class="wc-mss-api-status wc-mss-api-status-ok"><?php esc_html_e('All stores OK', 'multi-store-sync-for-woocommerce'); ?></span>
+                        <?php else: ?>
+                            <?php foreach ($wc_mss_problems as $wc_mss_url => $wc_mss_problem): ?>
+                                <span class="wc-mss-api-status wc-mss-api-status-<?php echo esc_attr($wc_mss_problem['status']); ?>"><?php echo esc_html($wc_mss_problem['status'] === 'down' ? __('Failing', 'multi-store-sync-for-woocommerce') : __('Degraded', 'multi-store-sync-for-woocommerce')); ?></span>
+                                <?php echo esc_html((string) wp_parse_url($wc_mss_url, PHP_URL_HOST)); ?><br>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                        <a href="<?php echo esc_url($wc_mss_api_url); ?>"><small><?php esc_html_e('Store API status', 'multi-store-sync-for-woocommerce'); ?></small></a>
+                    </td>
                 </tr>
                 <tr>
                     <td><?php esc_html_e('Queue Processor', 'multi-store-sync-for-woocommerce'); ?></td>
@@ -93,24 +113,8 @@ foreach ($stores as $store) {
 
         <!-- Quick Actions Card -->
         <div class="card wc-mss-card">
-            <h2><?php esc_html_e('Quick Actions', 'multi-store-sync-for-woocommerce'); ?></h2>
+            <h2><?php esc_html_e('Actions', 'multi-store-sync-for-woocommerce'); ?></h2>
             <div class="wc-mss-actions">
-                <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=stores')); ?>" class="button button-primary">
-                    <?php esc_html_e('Manage Stores', 'multi-store-sync-for-woocommerce'); ?>
-                </a>
-                <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=settings')); ?>" class="button">
-                    <?php esc_html_e('Settings', 'multi-store-sync-for-woocommerce'); ?>
-                </a>
-                <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=queue')); ?>" class="button">
-                    <?php esc_html_e('View Queue', 'multi-store-sync-for-woocommerce'); ?>
-                </a>
-                <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=history')); ?>" class="button">
-                    <?php esc_html_e('Sync History', 'multi-store-sync-for-woocommerce'); ?>
-                </a>
-                <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=logs')); ?>" class="button">
-                    <?php esc_html_e('View Logs', 'multi-store-sync-for-woocommerce'); ?>
-                </a>
-                <br/><br/>
                 <button type="button" id="wc-mss-force-sync-all" class="button button-primary button-large">
                     <?php esc_html_e('Force Full Sync All Products', 'multi-store-sync-for-woocommerce'); ?>
                 </button>
@@ -282,15 +286,15 @@ foreach ($stores as $store) {
                 <tbody>
                     <tr>
                         <th><?php esc_html_e('Default Sync Type:', 'multi-store-sync-for-woocommerce'); ?></th>
-                        <td><?php echo esc_html($settings['sync_type_default']); ?></td>
+                        <td><?php echo esc_html(WC_Multi_Store_Sync_Type_Options::label((string) $settings['sync_type_default'])); ?></td>
                     </tr>
                     <tr>
                         <th><?php esc_html_e('Authentication Method:', 'multi-store-sync-for-woocommerce'); ?></th>
-                        <td><?php echo esc_html($settings['auth_method']); ?></td>
+                        <td><?php echo esc_html($settings['auth_method'] === 'basic_auth' ? __('HTTP Basic Auth', 'multi-store-sync-for-woocommerce') : __('Query string', 'multi-store-sync-for-woocommerce')); ?></td>
                     </tr>
                     <tr>
                         <th><?php esc_html_e('Match Products By:', 'multi-store-sync-for-woocommerce'); ?></th>
-                        <td><?php echo esc_html($settings['match_products_by']); ?></td>
+                        <td><?php echo esc_html(strtoupper((string) $settings['match_products_by']) === 'SKU' ? 'SKU' : WC_Multi_Store_Sync_Type_Options::humanize((string) $settings['match_products_by'])); ?></td>
                     </tr>
                     <tr>
                         <th><?php esc_html_e('Stock Sync Enabled:', 'multi-store-sync-for-woocommerce'); ?></th>

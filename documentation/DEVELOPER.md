@@ -695,7 +695,14 @@ vendor/bin/phpunit --filter ApiClientTest
 composer phpstan
 composer phpcs
 npm test
+
+# Everything CI's PHP Tests job runs, except the Docker integration tests
+composer check
 ```
+
+`composer install` sets `core.hooksPath` to `.githooks`, whose `pre-push` hook runs `composer check` before every push. Skip it once with `git push --no-verify`.
+
+A release tag builds the ZIP only after the PHP Tests (with the Docker integration tests) and Plugin Check workflows pass on the tagged commit.
 
 See `tests/php/bootstrap.php` for the WordPress/WooCommerce function stubs available to tests, and `phpunit.xml.dist` for suite configuration.
 
@@ -711,7 +718,7 @@ WC_MSS_PHP_VERSION=8.3 WC_MSS_CACHE_MODE=none bash tests/integration/run.sh
 WC_MSS_PHP_VERSION=8.5 WC_MSS_CACHE_MODE=redis bash tests/integration/run.sh
 ```
 
-GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache. The scenarios cover two-store sync, scheduled callbacks, propagation retries after a partial webhook enqueue, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
+GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache on every push and before every release. The scenarios cover two-store sync, scheduled callbacks, propagation retries after a partial webhook enqueue, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
 
 ---
 

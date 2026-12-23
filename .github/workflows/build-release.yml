@@ -10,7 +10,15 @@ permissions:
   contents: write
 
 jobs:
+  # A release is built only from a commit that passes every check.
+  tests:
+    uses: ./.github/workflows/functional-tests.yml
+
+  plugin-check:
+    uses: ./.github/workflows/plugin-check.yml
+
   build:
+    needs: [tests, plugin-check]
     runs-on: ubuntu-latest
 
     steps:
@@ -61,6 +69,7 @@ jobs:
           rsync -a \
             --exclude='.git' \
             --exclude='.github' \
+            --exclude='.githooks' \
             --exclude='.claude' \
             --exclude='.claude.md' \
             --exclude='.phpunit.cache' \

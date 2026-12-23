@@ -18,10 +18,14 @@ on:
       - '.claude/**'
       - 'LICENSE'
   workflow_dispatch:
+  # Build & Release calls this workflow and builds the ZIP only when it passes.
+  workflow_call:
 
-# A newer push to the same branch or PR cancels the run it replaces.
+# A newer push to the same branch or PR cancels the run it replaces. The
+# group names this workflow explicitly: when called, github.workflow is the
+# caller's name, which would put both called workflows in one group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: php-tests-${{ github.ref }}
   cancel-in-progress: true
 
 env:

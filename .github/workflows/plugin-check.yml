@@ -12,12 +12,10 @@ name: Plugin Check
 # performance, and general checks still apply to any WordPress plugin.
 #
 # It takes about two minutes, mostly to start wp-env, and largely repeats
-# PHPCS, so it runs for pull requests, release tags and on demand rather
-# than on every push to main.
+# PHPCS, so it runs for pull requests, before every release (called by
+# Build & Release) and on demand rather than on every push to main.
 on:
-  push:
-    tags:
-      - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_call:
   pull_request:
     branches: [main]
     paths-ignore:
@@ -29,7 +27,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: plugin-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -52,7 +52,9 @@ class ApiMonitorTest extends WC_Multi_Store_TestCase
         Functions\when('get_current_user_id')->justReturn(1);
         Functions\when('get_user_meta')->alias(fn() => $this->dismissed);
         Functions\when('admin_url')->alias(static fn($path = '') => 'https://main.example/wp-admin/' . $path);
-        Functions\when('add_query_arg')->alias(static fn($key, $value) => '?' . $key . '=' . $value);
+        Functions\when('add_query_arg')->alias(static fn($key, $value = '', $url = '') => is_array($key)
+            ? $value . (str_contains((string) $value, '?') ? '&' : '?') . http_build_query($key)
+            : '?' . $key . '=' . $value);
         Functions\when('wp_nonce_url')->alias(static fn($url) => $url . '&_wpnonce=x');
         Functions\when('wp_parse_url')->alias(static fn($url, $part = -1) => parse_url($url, $part));
         Functions\when('esc_html')->returnArg();
@@ -207,6 +209,52 @@ class ApiMonitorTest extends WC_Multi_Store_TestCase
         WC_Multi_Store_API_Monitor::record_health_details(self::STORE, [], false, 'No write permission');
 
         $this->assertSame('read_only', $this->alerts[0][1]);
+        $this->assertFalse(WC_Multi_Store_API_Monitor::get_state()['stores'][self::STORE]['write_ok']);
+    }
+
+    // ─── reset & test ──────────────────────────────────────────
+
+    private function stubHttp(int $write_code): void
+    {
+        Functions\when('wp_remote_retrieve_response_code')->alias(static fn($r) => $r['response']['code'] ?? 200);
+        Functions\when('wp_remote_retrieve_body')->alias(static fn($r) => $r['body'] ?? '');
+        Functions\when('wp_remote_get')->justReturn(['response' => ['code' => 200], 'body' => '[{"id":1}]']);
+        Functions\when('wp_remote_post')->justReturn($write_code === 200
+            ? ['response' => ['code' => 200], 'body' => '[]']
+            : ['response' => ['code' => $write_code], 'body' => '{"code":"woocommerce_rest_authentication_error","message":"No write permission"}']);
+        Functions\when('delete_transient')->alias(function ($key) {
+            unset($this->transients[$key]);
+            return true;
+        });
+    }
+
+    public function test_reset_closes_the_circuit_clears_the_incident_and_tests_the_store(): void
+    {
+        $this->stubHttp(200);
+        $this->transients['wc_mss_cb_' . md5(self::STORE)] = ['consecutive_errors' => 10, 'open_until' => time() + 600, 'opened_at' => time()];
+        $this->transients['wc_mss_alert_' . md5(self::STORE . '|auth')] = 1;
+        $this->options[WC_Multi_Store_API_Monitor::INCIDENT_OPTION] = [self::STORE => ['kind' => 'auth', 'message' => 'Rejected', 'at' => time()]];
+        $this->options[WC_Multi_Store_API_Monitor::STATE_OPTION] = ['stores' => [self::STORE => ['status' => 'down', 'reasons' => ['Rejected']]]];
+
+        $result = (new WC_Multi_Store_API_Monitor())->reset_and_test(self::STORE, ['consumer_key' => 'ck', 'consumer_secret' => 'cs']);
+
+        $this->assertSame('ok', $result['status']);
+        $this->assertTrue($result['read']);
+        $this->assertTrue($result['write']);
+        $this->assertFalse(WC_Multi_Store_Circuit_Breaker::is_open(self::STORE));
+        $this->assertArrayNotHasKey('wc_mss_alert_' . md5(self::STORE . '|auth'), $this->transients);
+        $this->assertSame([], $this->options[WC_Multi_Store_API_Monitor::INCIDENT_OPTION]);
+        $this->assertSame([], WC_Multi_Store_API_Monitor::get_problem_stores());
+    }
+
+    public function test_reset_reports_a_read_only_key(): void
+    {
+        $this->stubHttp(401);
+
+        $result = (new WC_Multi_Store_API_Monitor())->reset_and_test(self::STORE, ['consumer_key' => 'ck', 'consumer_secret' => 'cs']);
+
+        $this->assertSame('down', $result['status']);
+        $this->assertStringContainsString('No write permission', $result['reasons'][0]);
         $this->assertFalse(WC_Multi_Store_API_Monitor::get_state()['stores'][self::STORE]['write_ok']);
     }
 

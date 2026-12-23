@@ -276,6 +276,24 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             }
         }
 
+        if (isset($_POST['wc_mss_reset_store'])) {
+            check_admin_referer('wc_mss_reset_store');
+            $store_url = isset($_POST['store_url']) ? esc_url_raw(wp_unslash($_POST['store_url'])) : '';
+            $store = $store_url !== '' ? WC_Multi_Store_Settings::get_store($store_url) : null;
+            if (!current_user_can('manage_woocommerce') || $store === null) {
+                WC_Admin_Settings::add_error(__('Unknown store.', 'multi-store-sync-for-woocommerce'));
+            } else {
+                $test = (new WC_Multi_Store_API_Monitor())->reset_and_test($store_url, $store);
+                if ($test['status'] === 'ok') {
+                    /* translators: %s: store URL. */
+                    WC_Admin_Settings::add_message(sprintf(__('%s was reset. Reading and writing work; queued items resume on the next queue run.', 'multi-store-sync-for-woocommerce'), $store_url));
+                } else {
+                    /* translators: 1: store URL, 2: error message. */
+                    WC_Admin_Settings::add_error(sprintf(__('%1$s was reset, but the test failed: %2$s', 'multi-store-sync-for-woocommerce'), $store_url, implode(' ', $test['reasons'])));
+                }
+            }
+        }
+
         // Handle clear API usage data
         if (isset($_POST['wc_mss_clear_api_usage'])) {
             check_admin_referer('wc_mss_clear_api_usage');

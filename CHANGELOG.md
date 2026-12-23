@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.8.0
+
+- Add a **Reset & test** button per store in the Store API Status panel. It closes the circuit breaker, clears the store's alerts and tests reading and writing at once. After a reset, the monitor judges the store only by calls made since then.
+- Build release ZIPs only after the PHP Tests, Docker integration tests and Plugin Check pass on the tagged commit.
+- Add `composer check` and a `pre-push` hook that runs it, so PHPCS, PHPStan and test failures are caught before a push.
+- Tidy the admin screens. The Store API Status table has six columns instead of eight, with versions under the store name and one Problems column for the reasons and the last error. The dashboard shows store API health and drops the buttons that repeated the section links. The stores list shows the store name, puts the added date under it, and shows the monitor's status in the Health column. Queue, history and dashboard show readable sync types, sources and settings instead of raw values, and the queue says when a pending item waits for a failing store.
+
 ## 5.7.7
 
 - Add a store API monitor. Every 15 minutes it reads recorded API calls and compares each store's error rate, retries and response time with its usual values. It probes stores with no successful call for 30 minutes. Problems show as an admin notice, in a new Store API Status panel on the API Usage page and, when API error emails are on, by email.
