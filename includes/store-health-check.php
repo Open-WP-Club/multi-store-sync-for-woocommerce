@@ -248,6 +248,7 @@ class WC_Multi_Store_Health_Check {
             $result['healthy'] = !$has_failures;
             $result['message'] = $has_failures
                 ? 'One or more checks failed'
+                /* translators: %s: response time in milliseconds. */
                 : sprintf(__('WooCommerce API system status check passed (%sms). WordPress Application Password was not checked.', 'multi-store-sync-for-woocommerce'), $response_time);
 
         } catch (Exception $e) {
