@@ -61,6 +61,8 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
                     ?>
                 </table>
 
+                <?php WC_Multi_Store_Store_Form_Renderer::render_diagnostics($editing_store, $editing_store_url); ?>
+
                 <?php WC_Multi_Store_Store_Form_Renderer::render_cache_purge_fields('edit', $editing_store); ?>
 
                 <?php
@@ -262,19 +264,6 @@ $editing_store = $editing_store_url && isset($stores[$editing_store_url]) ? $sto
                         data-store-url="<?php echo esc_attr($url); ?>">
                     <?php esc_html_e('Check', 'multi-store-sync-for-woocommerce'); ?>
                 </button>
-                <details class="wc-mss-store-diagnostics" data-store-url="<?php echo esc_attr($url); ?>">
-                    <summary><?php esc_html_e('Diagnostics', 'multi-store-sync-for-woocommerce'); ?></summary>
-                    <p class="description"><?php esc_html_e('Tests use saved credentials and do not change products or the queue.', 'multi-store-sync-for-woocommerce'); ?></p>
-                    <label><?php esc_html_e('SKU (optional)', 'multi-store-sync-for-woocommerce'); ?>
-                        <input type="text" class="wc-mss-diagnostic-sku" autocomplete="off">
-                    </label>
-                    <p>
-                        <button type="button" class="button button-small wc-mss-diagnostic-btn" data-test="products"><?php esc_html_e('Test product access', 'multi-store-sync-for-woocommerce'); ?></button>
-                        <button type="button" class="button button-small wc-mss-diagnostic-btn" data-test="system_status"><?php esc_html_e('Test system status', 'multi-store-sync-for-woocommerce'); ?></button>
-                        <button type="button" class="button button-small wc-mss-diagnostic-btn" data-test="wordpress"><?php esc_html_e('Test WordPress login', 'multi-store-sync-for-woocommerce'); ?></button>
-                    </p>
-                    <div class="wc-mss-diagnostic-result" role="status" aria-live="polite"></div>
-                </details>
                 <form method="post">
                     <?php wp_nonce_field('wc_mss_delete_store'); ?>
                     <input type="hidden" name="store_url" value="<?php echo esc_attr($url); ?>">

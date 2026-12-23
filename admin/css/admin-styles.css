@@ -15,6 +15,12 @@
     padding: 0 30px 40px;
 }
 
+.wrap.woocommerce:has(.wc-mss-settings-content) #mainform,
+.wc-mss-settings-content {
+    background: transparent;
+    box-shadow: none;
+}
+
 .wc-mss-settings-content {
     padding-block: 0.75rem 1.25rem;
 }

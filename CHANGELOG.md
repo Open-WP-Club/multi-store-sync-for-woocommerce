@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.6
+
+- Group store connection diagnostics in the store edit screen and remove the plugin settings container background.
+
 ## 5.7.5
 
 - Test WooCommerce product access from the store edit form using saved or newly entered API credentials.

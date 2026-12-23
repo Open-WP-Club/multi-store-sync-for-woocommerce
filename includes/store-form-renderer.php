@@ -115,19 +115,6 @@ class WC_Multi_Store_Store_Form_Renderer {
                 <?php endif; ?>
             </td>
         </tr>
-        <?php if ($is_edit): ?>
-        <tr>
-            <th scope="row"><?php esc_html_e('WooCommerce API connection', 'multi-store-sync-for-woocommerce'); ?></th>
-            <td>
-                <div class="wc-mss-store-diagnostics" data-store-url="<?php echo esc_attr($store_url); ?>" data-edit-credentials="1">
-                    <input type="hidden" class="wc-mss-diagnostic-sku" value="">
-                    <button type="button" class="button wc-mss-diagnostic-btn" data-test="products"><?php esc_html_e('Test WooCommerce connection', 'multi-store-sync-for-woocommerce'); ?></button>
-                    <p class="description"><?php esc_html_e('Tests product access at the saved store URL. Newly entered keys are used for this test; blank fields use saved keys. Save changes to keep new keys.', 'multi-store-sync-for-woocommerce'); ?></p>
-                    <div class="wc-mss-diagnostic-result" role="status" aria-live="polite"></div>
-                </div>
-            </td>
-        </tr>
-        <?php endif; ?>
         <tr>
             <th scope="row">
                 <label for="<?php echo esc_attr($prefix); ?>status"><?php esc_html_e('Status', 'multi-store-sync-for-woocommerce'); ?></label>
@@ -199,17 +186,7 @@ class WC_Multi_Store_Store_Form_Renderer {
                     </fieldset>
                 </details>
                 <?php endif; ?>
-                <?php if ($is_edit): ?>
-                <button type="button" class="button button-small" id="wc-mss-test-app-password-edit"
-                        data-store-url="<?php echo esc_attr($store_url); ?>"
-                        data-username-field="edit_wp_username"
-                        data-password-field="edit_wp_app_password"
-                        data-saved-username="<?php echo esc_attr($store['wp_username'] ?? ''); ?>"
-                        data-has-saved-password="<?php echo !empty($store['wp_app_password'] ?? '') ? '1' : '0'; ?>">
-                    <?php esc_html_e('Test App Password', 'multi-store-sync-for-woocommerce'); ?>
-                </button>
-                <div id="wc-mss-test-app-password-edit-result"></div>
-                <?php else: ?>
+                <?php if (!$is_edit): ?>
                 <button type="button" class="button button-small" id="wc-mss-test-app-password"
                         data-store-url-field="store_url"
                         data-username-field="wp_username"
@@ -221,6 +198,39 @@ class WC_Multi_Store_Store_Form_Renderer {
                 <p class="description"><?php esc_html_e('The generated Application Password (spaces are OK)', 'multi-store-sync-for-woocommerce'); ?></p>
             </td>
         </tr>
+        <?php
+    }
+
+    /** Render connection diagnostics for an existing store. */
+    public static function render_diagnostics(array $store, string $store_url): void {
+        ?>
+        <section class="wc-mss-exclusions-section wc-mss-store-diagnostic-section" aria-labelledby="wc-mss-diagnostics-heading">
+            <h3 id="wc-mss-diagnostics-heading"><?php esc_html_e('Store diagnostics', 'multi-store-sync-for-woocommerce'); ?></h3>
+            <p class="description"><?php esc_html_e('Tests use the saved store URL. Newly entered credentials are tested without saving; blank fields use saved credentials. Save changes to keep new credentials.', 'multi-store-sync-for-woocommerce'); ?></p>
+            <div class="wc-mss-store-diagnostics" data-store-url="<?php echo esc_attr($store_url); ?>" data-edit-credentials="1">
+                <h4><?php esc_html_e('WooCommerce API', 'multi-store-sync-for-woocommerce'); ?></h4>
+                <label for="wc-mss-diagnostic-sku"><?php esc_html_e('SKU (optional)', 'multi-store-sync-for-woocommerce'); ?></label>
+                <input type="text" id="wc-mss-diagnostic-sku" class="wc-mss-diagnostic-sku" autocomplete="off">
+                <p>
+                    <button type="button" class="button wc-mss-diagnostic-btn" data-test="products"><?php esc_html_e('Test product access', 'multi-store-sync-for-woocommerce'); ?></button>
+                    <button type="button" class="button wc-mss-diagnostic-btn" data-test="system_status"><?php esc_html_e('Test system status', 'multi-store-sync-for-woocommerce'); ?></button>
+                </p>
+                <div class="wc-mss-diagnostic-result" role="status" aria-live="polite"></div>
+            </div>
+            <div>
+                <h4><?php esc_html_e('WordPress Application Password', 'multi-store-sync-for-woocommerce'); ?></h4>
+                <button type="button" class="button" id="wc-mss-test-app-password-edit"
+                        data-store-url="<?php echo esc_attr($store_url); ?>"
+                        data-username-field="edit_wp_username"
+                        data-password-field="edit_wp_app_password"
+                        data-saved-username="<?php echo esc_attr($store['wp_username'] ?? ''); ?>"
+                        data-has-saved-password="<?php echo !empty($store['wp_app_password'] ?? '') ? '1' : '0'; ?>">
+                    <?php esc_html_e('Test WordPress login', 'multi-store-sync-for-woocommerce'); ?>
+                </button>
+                <div id="wc-mss-test-app-password-edit-result" role="status" aria-live="polite"></div>
+                <p class="description"><?php esc_html_e('Tests login only; media upload permission is not checked.', 'multi-store-sync-for-woocommerce'); ?></p>
+            </div>
+        </section>
         <?php
     }
 

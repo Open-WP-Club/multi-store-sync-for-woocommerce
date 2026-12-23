@@ -223,32 +223,39 @@ class StoreFormRendererTest extends WC_Multi_Store_TestCase
         $this->assertStringNotContainsString('abcd efgh IJKL mnop', $html);
         $this->assertDoesNotMatchRegularExpression('/id="edit_wp_app_password"[^>]*\bvalue=/s', $html);
         $this->assertStringContainsString('placeholder="Already set', $html);
-        $this->assertStringContainsString('data-has-saved-password="1"', $html);
-        $this->assertStringContainsString('data-store-url="https://shop.test"', $html);
-        $this->assertStringContainsString('data-saved-username="admin_user"', $html);
-        $this->assertStringContainsString('id="wc-mss-test-app-password-edit-result"', $html);
-        $this->assertLessThan(strpos($html, 'id="wc-mss-test-app-password-edit"'), strrpos(substr($html, 0, strpos($html, 'id="wc-mss-test-app-password-edit"')), '</fieldset>'));
     }
 
-    public function test_app_password_edit_mode_without_saved_password_flags_zero(): void
+    public function test_app_password_edit_mode_without_saved_password_has_empty_placeholder(): void
     {
         $html = $this->capture(
             fn() => WC_Multi_Store_Store_Form_Renderer::render_app_password_fields('edit', ['wp_username' => 'u'], 'https://shop.test')
         );
-
-        $this->assertStringContainsString('data-has-saved-password="0"', $html);
         $this->assertStringContainsString('placeholder=""', $html);
     }
 
     public function test_app_password_edit_mode_escapes_hostile_values(): void
     {
-        $store = ['wp_username' => self::HOSTILE, 'wp_app_password' => 'x'];
         $html = $this->capture(
-            fn() => WC_Multi_Store_Store_Form_Renderer::render_app_password_fields('edit', $store, self::HOSTILE)
+            fn() => WC_Multi_Store_Store_Form_Renderer::render_app_password_fields('edit', ['wp_username' => self::HOSTILE, 'wp_app_password' => 'x'], self::HOSTILE)
         );
-
         $this->assertStringNotContainsString('<script>', $html);
-        $this->assertSame(3, substr_count($html, '&lt;script&gt;alert(1)&lt;/script&gt;'), 'username in value + data-saved-username, store url in data-store-url');
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $html);
+    }
+
+    public function test_edit_diagnostics_include_all_tests_and_no_password(): void
+    {
+        $store = ['wp_username' => 'admin_user', 'wp_app_password' => 'private password'];
+        $html = $this->capture(fn() => WC_Multi_Store_Store_Form_Renderer::render_diagnostics($store, 'https://shop.test'));
+        $this->assertStringContainsString('data-test="products"', $html);
+        $this->assertStringContainsString('data-test="system_status"', $html);
+        $this->assertStringContainsString('wc-mss-diagnostic-sku', $html);
+        $this->assertStringContainsString('id="wc-mss-test-app-password-edit"', $html);
+        $this->assertStringContainsString('data-has-saved-password="1"', $html);
+        $this->assertStringContainsString('data-saved-username="admin_user"', $html);
+        $this->assertStringNotContainsString('private password', $html);
+        $empty = $this->capture(fn() => WC_Multi_Store_Store_Form_Renderer::render_diagnostics([], self::HOSTILE));
+        $this->assertStringContainsString('data-has-saved-password="0"', $empty);
+        $this->assertStringNotContainsString('<script>', $empty);
     }
 
     // ─── render_cache_purge_fields ─────────────────
