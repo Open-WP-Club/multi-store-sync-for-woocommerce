@@ -10,13 +10,27 @@ name: Plugin Check
 # trademarks, self-hosted-updater flag, prefixing) is skipped — it flags
 # wp.org submission requirements that don't apply here. Security,
 # performance, and general checks still apply to any WordPress plugin.
-
+#
+# It takes about two minutes, mostly to start wp-env, and largely repeats
+# PHPCS, so it runs for pull requests, release tags and on demand rather
+# than on every push to main.
 on:
   push:
-    branches: [main]
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'documentation/**'
+      - 'docs/**'
+      - '.claude/**'
+      - 'LICENSE'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   plugin-check:
