@@ -23,6 +23,7 @@ class UninstallTest extends WC_Multi_Store_TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Functions\when('delete_metadata')->justReturn(true);
 
         $this->options     = [];
         $this->queries     = [];
@@ -248,6 +249,7 @@ class UninstallTest extends WC_Multi_Store_TestCase
                 'ASYNC_SYNC_TERM_HOOK',
                 'ASYNC_DELETE_TERM_HOOK',
             ]),
+            ...$this->constantValues(WC_Multi_Store_API_Monitor::class, ['HOOK']),
             ...$this->constantValues(WC_Multi_Store_Review_Sync::class, ['ASYNC_SYNC_HOOK', 'ASYNC_DELETE_HOOK']),
             ...$this->constantValues(WC_Multi_Store_Coupon_Sync::class, ['ASYNC_SYNC_HOOK', 'ASYNC_DELETE_HOOK']),
             ...$this->constantValues(WC_Multi_Store_Shipping_Class_Sync::class, ['ASYNC_SYNC_HOOK', 'ASYNC_DELETE_HOOK']),

@@ -226,7 +226,7 @@ class ApiClientTest extends WC_Multi_Store_TestCase
      */
     public function test_default_timeout(): void
     {
-        $this->assertEquals(120, WC_Multi_Store_API_Client::DEFAULT_TIMEOUT);
+        $this->assertEquals(60, WC_Multi_Store_API_Client::DEFAULT_TIMEOUT);
     }
 
     /**
@@ -528,7 +528,7 @@ class ApiClientTest extends WC_Multi_Store_TestCase
 
         // Verify retry constants are defined
         $this->assertEquals(3, WC_Multi_Store_API_Client::DEFAULT_MAX_RETRIES);
-        $this->assertEquals(120, WC_Multi_Store_API_Client::DEFAULT_TIMEOUT);
+        $this->assertEquals(60, WC_Multi_Store_API_Client::DEFAULT_TIMEOUT);
     }
 
     /**

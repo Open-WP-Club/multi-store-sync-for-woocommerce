@@ -409,7 +409,10 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
     public function test_retryable_failure_records_circuit_failure_and_sends_notification(): void
     {
         $this->seed(1);
-        $this->engineAlwaysReturns(['success' => false, 'message' => 'timeout']);
+        $this->engine->shouldReceive('sync_product_to_store')->andReturnUsing(static function () {
+            WC_Multi_Store_Circuit_Breaker::note_store_failure('https://store1.com', 'timeout');
+            return ['success' => false, 'message' => 'timeout'];
+        });
         $circuitWrites = [];
         Functions\when('set_transient')->alias(function ($key, $value) use (&$circuitWrites) {
             if (str_starts_with((string) $key, 'wc_mss_cb_')) {
@@ -425,6 +428,25 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
         $failed = array_values(array_filter($this->actions, static fn($a) => $a[0] === 'wc_mss_sync_failed'));
         $this->assertCount(1, $failed);
         $this->assertSame([101, 'https://store1.com', 'timeout'], $failed[0][1]);
+    }
+
+    public function test_product_data_error_retries_without_tripping_store_circuit(): void
+    {
+        // A 400 for one product's data: the API client notes no store failure.
+        $this->seed(1);
+        $this->engineAlwaysReturns(['success' => false, 'message' => 'Invalid parameter(s): regular_price']);
+        $circuitWrites = 0;
+        Functions\when('set_transient')->alias(function ($key) use (&$circuitWrites) {
+            if (str_starts_with((string) $key, 'wc_mss_cb_')) {
+                $circuitWrites++;
+            }
+            return true;
+        });
+
+        WC_MSS()->queue_manager->process_queue(10);
+
+        $this->assertSame('pending', $this->rows[1]['status']);
+        $this->assertSame(0, $circuitWrites);
     }
 
     public function test_local_enqueue_failure_retries_without_tripping_store_circuit(): void

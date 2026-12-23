@@ -28,9 +28,42 @@ class WC_Multi_Store_API_Client {
      */
     const int DEFAULT_MAX_RETRIES = 3;
     const int DEFAULT_RETRY_DELAY_BASE = 2;
-    const int DEFAULT_TIMEOUT = 120;
+    const int DEFAULT_TIMEOUT = 60;
     const int DEFAULT_BATCH_SIZE = 100;
     const int BACKOFF_MULTIPLIER = 2;
+
+    /** Seconds allowed to open the TCP/TLS connection, separate from the total timeout. */
+    const int CONNECT_TIMEOUT = 10;
+
+    /**
+     * A retry starts only while the call has used less than this many seconds,
+     * so one call takes at most about RETRY_WINDOW + DEFAULT_TIMEOUT seconds
+     * and a background worker is not held for minutes by one slow store.
+     */
+    const int RETRY_WINDOW = 30;
+
+    /** Longest Retry-After (seconds) honoured inside a call; longer waits are left to the queue. */
+    const int MAX_RETRY_AFTER = 30;
+
+    /**
+     * Error codes that describe the store or its connection rather than the
+     * data in one request. Only these count toward the circuit breaker.
+     */
+    const array STORE_LEVEL_ERRORS = [
+        'network_error', 'http_request_failed', 'timeout', 'connect_error', 'dns_error', 'ssl_error',
+        'server_error', 'rate_limit', 'auth_error', 'waf_blocked', 'html_response', 'polluted_json',
+        'empty_response', 'redirect_detected', 'json_decode_error', 'invalid_response',
+        'unexpected_list_response', 'max_retries_exceeded',
+    ];
+
+    /**
+     * Details of the last request: HTTP status, retries, duration of the last
+     * attempt and the remote error code. Read by track_request().
+     * @var array<string, mixed>
+     */
+    private array $last_meta = [];
+
+    private static bool $curl_hook_registered = false;
 
     /**
      * Rate limiting constants
@@ -138,15 +171,22 @@ class WC_Multi_Store_API_Client {
      * @return string Sanitized message
      */
     public static function sanitize_error_message(string $message): string {
-        // Redact anything that looks like an API key (16+ alphanumeric characters)
-        $message = preg_replace('/\b[a-zA-Z0-9_]{16,}\b/', '[REDACTED]', $message);
+        // Credentials passed in a query string.
+        $message = preg_replace('/\b(consumer_key|consumer_secret|password|token|oauth_signature)=[^&\s"\']+/i', '$1=[REDACTED]', $message);
 
-        // Redact URLs with credentials
-        $message = preg_replace('/consumer_key=[^&\s]+/', 'consumer_key=[REDACTED]', $message);
-        $message = preg_replace('/consumer_secret=[^&\s]+/', 'consumer_secret=[REDACTED]', $message);
+        // WooCommerce REST keys (ck_… / cs_…).
+        $message = preg_replace('/\b(?:ck|cs)_[A-Za-z0-9]{8,}\b/', '[REDACTED]', $message);
 
-        // Redact Basic Auth headers
-        $message = preg_replace('/Basic\s+[A-Za-z0-9+\/=]+/', 'Basic [REDACTED]', $message);
+        // Authorization header values.
+        $message = preg_replace('/\b(Basic|Bearer)\s+[A-Za-z0-9+\/=._-]+/', '$1 [REDACTED]', $message);
+
+        // WordPress application passwords: six groups of four characters.
+        $message = preg_replace('/\b(?=[A-Za-z ]{0,28}\d)(?:[A-Za-z0-9]{4} ){5}[A-Za-z0-9]{4}\b/', '[REDACTED]', $message);
+
+        // Long opaque tokens that mix letters and digits. Shorter values and
+        // words with underscores stay readable, so WooCommerce error codes
+        // (woocommerce_rest_cannot_edit) and SKUs survive in logs.
+        $message = preg_replace('/\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{32,}\b/', '[REDACTED]', $message);
 
         return $message;
     }
@@ -218,33 +258,132 @@ class WC_Multi_Store_API_Client {
      * @param int|null $request_size Request body size
      */
     private function track_request(string $endpoint, string $method, float $start_time, mixed $response, ?int $request_size = null): void {
-        $end_time = microtime(true);
-        $response_time = round(($end_time - $start_time) * 1000); // Convert to ms
+        $meta = $this->last_meta;
+        // Duration of the last attempt is the real latency; the total, which
+        // includes backoff sleeps, would hide a slow store behind retries.
+        $response_time = $meta['attempt_ms'] ?? round((microtime(true) - $start_time) * 1000);
 
         $result = [
-            'response_time' => $response_time,
+            'response_time' => (int) $response_time,
             'request_size' => $request_size,
-            'response_size' => null,
+            'response_size' => $meta['bytes'] ?? null,
             'success' => true,
-            'status_code' => null,
+            'status_code' => $meta['status'] ?? null,
             'error_message' => null,
+            'error_code' => null,
+            'error_category' => null,
+            'retries' => (int) ($meta['retries'] ?? 0),
         ];
 
         if (is_wp_error($response)) {
+            $category = self::error_category($response);
+            $error_data = $response->get_error_data();
             $result['success'] = false;
             $result['error_message'] = self::sanitize_error_message($response->get_error_message());
-            $error_data = $response->get_error_data();
-            if (is_array($error_data) && isset($error_data['status'])) {
-                $result['status_code'] = $error_data['status'];
+            $result['error_category'] = $category;
+            $wc_code = is_array($error_data) && is_string($error_data['wc_code'] ?? null) ? $error_data['wc_code'] : '';
+            $result['error_code'] = substr($wc_code !== '' ? $wc_code : $category, 0, 64);
+            $result['status_code'] = is_array($error_data) && isset($error_data['status']) ? (int) $error_data['status'] : null;
+            if (in_array($category, self::STORE_LEVEL_ERRORS, true)) {
+                WC_Multi_Store_Circuit_Breaker::note_store_failure($this->store_url, $category);
             }
         } else {
-            $result['success'] = true;
-            $result['status_code'] = 200;
-            $result['response_size'] = strlen(json_encode($response));
+            $result['status_code'] ??= 200;
         }
 
         // Fire the tracking action
         do_action('wc_mss_api_request', $this->store_url, $endpoint, $method, $result);
+    }
+
+    /**
+     * Name the kind of failure, refining transport errors by their cURL code.
+     *
+     * @param WP_Error $error Error from this client
+     * @return string Category such as timeout, connect_error, waf_blocked or client_error
+     */
+    public static function error_category(WP_Error $error): string {
+        $code = (string) $error->get_error_code();
+        if ($code !== 'http_request_failed' && $code !== 'network_error') {
+            return $code;
+        }
+
+        $message = $error->get_error_message();
+        return match (true) {
+            (bool) preg_match('/cURL error 28\b|timed out/i', $message) => 'timeout',
+            (bool) preg_match('/cURL error 6\b|resolve host/i', $message) => 'dns_error',
+            (bool) preg_match('/cURL error 7\b|connection refused|failed to connect/i', $message) => 'connect_error',
+            (bool) preg_match('/cURL error (35|51|58|60|77)\b|SSL/i', $message) => 'ssl_error',
+            default => $code,
+        };
+    }
+
+    /**
+     * Common wp_remote_* arguments. Writes never follow redirects: a 301/302
+     * turns a POST into a GET, which on WooCommerce returns a product list
+     * with HTTP 200 instead of creating or updating anything.
+     *
+     * @param string $method HTTP method
+     * @return array Request arguments
+     */
+    private function request_args(string $method = 'GET'): array {
+        self::register_curl_hook();
+
+        $args = [
+            'timeout' => $this->timeout,
+            'headers' => $this->get_headers(),
+            'sslverify' => $this->verify_ssl,
+            'wc_mss_connect_timeout' => self::CONNECT_TIMEOUT,
+        ];
+        if ($method !== 'GET') {
+            $args['redirection'] = 0;
+        }
+
+        return $args;
+    }
+
+    private static function register_curl_hook(): void {
+        if (!self::$curl_hook_registered && function_exists('add_action')) {
+            add_action('http_api_curl', [self::class, 'apply_connect_timeout'], 10, 2);
+            self::$curl_hook_registered = true;
+        }
+    }
+
+    /**
+     * Give this plugin's requests a short connect timeout so an unreachable
+     * store fails in seconds rather than after the full request timeout.
+     *
+     * @param mixed $handle cURL handle
+     * @param mixed $args   Parsed request arguments
+     */
+    public static function apply_connect_timeout(mixed $handle, mixed $args): void {
+        if (is_array($args) && !empty($args['wc_mss_connect_timeout']) && function_exists('curl_setopt') && defined('CURLOPT_CONNECTTIMEOUT')) {
+            curl_setopt($handle, CURLOPT_CONNECTTIMEOUT, (int) $args['wc_mss_connect_timeout']);
+        }
+    }
+
+    /**
+     * Writes return one object. A JSON list means the request reached a
+     * collection route, almost always because a redirect turned it into a GET.
+     *
+     * @param array|WP_Error $response Processed response
+     * @param string $method HTTP method
+     * @param string $endpoint Endpoint path
+     * @return array|WP_Error
+     */
+    private function expect_object(array|\WP_Error $response, string $method, string $endpoint): array|\WP_Error {
+        if (is_array($response) && $response !== [] && array_is_list($response)) {
+            return new WP_Error(
+                'unexpected_list_response',
+                sprintf(
+                    '%s %s returned a list instead of one object. The request was probably redirected and turned into a read; check that the store URL is the final address (https, www).',
+                    $method,
+                    $endpoint
+                ),
+                ['status' => $this->last_meta['status'] ?? 200]
+            );
+        }
+
+        return $response;
     }
 
     /**
@@ -408,6 +547,7 @@ class WC_Multi_Store_API_Client {
      */
     public function get(string $endpoint, array $params = []): array|\WP_Error {
         $this->enforce_rate_limit();
+        $this->last_meta = [];
         $start_time = microtime(true);
 
         $response = $this->execute_with_retry(function() use ($endpoint, $params) {
@@ -418,13 +558,7 @@ class WC_Multi_Store_API_Client {
                 $url = add_query_arg($params, $url);
             }
 
-            $args = [
-                'timeout' => $this->timeout,
-                'headers' => $this->get_headers(),
-                'sslverify' => $this->verify_ssl,
-            ];
-
-            $response = wp_remote_get($url, $args);
+            $response = wp_remote_get($url, $this->request_args('GET'));
 
             return $this->process_response($response);
         });
@@ -443,6 +577,7 @@ class WC_Multi_Store_API_Client {
      */
     public function post(string $endpoint, array $data = []): array|\WP_Error {
         $this->enforce_rate_limit();
+        $this->last_meta = [];
         $start_time = microtime(true);
         $body = json_encode($data);
         $request_size = strlen($body);
@@ -450,16 +585,12 @@ class WC_Multi_Store_API_Client {
         $response = $this->execute_with_retry(function() use ($endpoint, $body) {
             $url = $this->build_url($endpoint);
 
-            $args = [
-                'timeout' => $this->timeout,
-                'headers' => $this->get_headers(),
-                'sslverify' => $this->verify_ssl,
-                'body' => $body,
-            ];
+            $args = $this->request_args('POST');
+            $args['body'] = $body;
 
             $response = wp_remote_post($url, $args);
 
-            return $this->process_response($response);
+            return $this->expect_object($this->process_response($response), 'POST', $endpoint);
         });
 
         $this->track_request($endpoint, 'POST', $start_time, $response, $request_size);
@@ -476,6 +607,7 @@ class WC_Multi_Store_API_Client {
      */
     public function put(string $endpoint, array $data = []): array|\WP_Error {
         $this->enforce_rate_limit();
+        $this->last_meta = [];
         $start_time = microtime(true);
         $body = json_encode($data);
         $request_size = strlen($body);
@@ -483,17 +615,13 @@ class WC_Multi_Store_API_Client {
         $response = $this->execute_with_retry(function() use ($endpoint, $body) {
             $url = $this->build_url($endpoint);
 
-            $args = [
-                'method' => 'PUT',
-                'timeout' => $this->timeout,
-                'headers' => $this->get_headers(),
-                'sslverify' => $this->verify_ssl,
-                'body' => $body,
-            ];
+            $args = $this->request_args('PUT');
+            $args['method'] = 'PUT';
+            $args['body'] = $body;
 
             $response = wp_remote_request($url, $args);
 
-            return $this->process_response($response);
+            return $this->expect_object($this->process_response($response), 'PUT', $endpoint);
         });
 
         $this->track_request($endpoint, 'PUT', $start_time, $response, $request_size);
@@ -510,6 +638,7 @@ class WC_Multi_Store_API_Client {
      */
     public function delete(string $endpoint, array $params = []): array|\WP_Error {
         $this->enforce_rate_limit();
+        $this->last_meta = [];
         $start_time = microtime(true);
 
         $response = $this->execute_with_retry(function() use ($endpoint, $params) {
@@ -519,12 +648,8 @@ class WC_Multi_Store_API_Client {
                 $url = add_query_arg($params, $url);
             }
 
-            $args = [
-                'method' => 'DELETE',
-                'timeout' => $this->timeout,
-                'headers' => $this->get_headers(),
-                'sslverify' => $this->verify_ssl,
-            ];
+            $args = $this->request_args('DELETE');
+            $args['method'] = 'DELETE';
 
             return $this->process_response(wp_remote_request($url, $args));
         });
@@ -545,13 +670,35 @@ class WC_Multi_Store_API_Client {
             return $this->redact_error($response);
         }
 
-        $code = wp_remote_retrieve_response_code($response);
-        $body = wp_remote_retrieve_body($response);
+        $code = (int) wp_remote_retrieve_response_code($response);
+        $body = (string) wp_remote_retrieve_body($response);
+        // A UTF-8 byte order mark makes json_decode fail but carries no meaning.
+        if (str_starts_with($body, "\xEF\xBB\xBF")) {
+            $body = substr($body, 3);
+        }
+        $this->last_meta['status'] = $code;
+        $this->last_meta['bytes'] = strlen($body);
+
+        // Writes do not follow redirects (see request_args()); report them.
+        if ($code >= 300 && $code < 400) {
+            $location = (string) wp_remote_retrieve_header($response, 'location');
+            $location = $location !== '' ? strtok($location, '?') : 'an unknown address';
+            return new WP_Error(
+                'redirect_detected',
+                self::sanitize_error_message(sprintf(
+                    'The remote store redirected the request (HTTP %d to %s). Set the store URL to the final address; redirects turn writes into reads.',
+                    $code,
+                    $location
+                )),
+                ['status' => $code]
+            );
+        }
 
         // Check for HTTP errors first, before JSON parsing
         // This handles cases where servers return HTML error pages (e.g., 403 from firewalls/CDNs)
         if ($code >= 400) {
             $error_code = $this->categorize_error($code, $response);
+            $wc_code = '';
 
             // Try to parse JSON to get a proper error message from the API
             $data = json_decode($body, true);
@@ -559,10 +706,29 @@ class WC_Multi_Store_API_Client {
             if (json_last_error() === JSON_ERROR_NONE && is_array($data) && isset($data['message']) && is_string($data['message'])) {
                 // Valid JSON with error message from WooCommerce API
                 $message = $data['message'];
+                $wc_code = is_string($data['code'] ?? null) ? sanitize_key($data['code']) : '';
             } else {
                 // Non-JSON response (HTML error page, etc.) - provide meaningful error based on status
                 $message = $this->get_http_error_message($code, $body);
                 $data = null;
+                $waf = $this->detect_waf($body, $response);
+                if ($waf !== null) {
+                    $error_code = 'waf_blocked';
+                    $message = sprintf('%s (HTTP %d)', $waf, $code);
+                } elseif (($title = self::html_title($body)) !== '') {
+                    $message .= ': "' . $title . '"';
+                }
+            }
+
+            $error_data = [
+                'status' => $code,
+                'data' => $data,
+                'body_preview' => self::sanitize_error_message(substr($body, 0, 200)),
+                'wc_code' => $wc_code,
+            ];
+            $retry_after = self::parse_retry_after((string) wp_remote_retrieve_header($response, 'retry-after'));
+            if ($retry_after !== null) {
+                $error_data['retry_after'] = $retry_after;
             }
 
             return new WP_Error(
@@ -570,11 +736,7 @@ class WC_Multi_Store_API_Client {
                 // The message can come from the remote response body and
                 // reflect the request URL — redact before returning it.
                 self::sanitize_error_message($message),
-                [
-                    'status' => $code,
-                    'data' => $data,
-                    'body_preview' => substr($body, 0, 200),
-                ]
+                $error_data
             );
         }
 
@@ -583,18 +745,7 @@ class WC_Multi_Store_API_Client {
 
         // Check for JSON decode errors on success responses
         if (json_last_error() !== JSON_ERROR_NONE) {
-            return new WP_Error(
-                'json_decode_error',
-                sprintf(
-                    'Invalid JSON response: %s (HTTP %d)',
-                    json_last_error_msg(),
-                    $code
-                ),
-                [
-                    'status' => $code,
-                    'body_preview' => substr($body, 0, 200),
-                ]
-            );
+            return $this->describe_non_json($code, $body, $response, json_last_error_msg());
         }
 
         if (!is_array($data)) {
@@ -602,6 +753,117 @@ class WC_Multi_Store_API_Client {
         }
 
         return $data;
+    }
+
+    /**
+     * Explain a successful HTTP status whose body is not JSON. The usual
+     * causes each need a different fix on the remote store, so name them.
+     *
+     * @param int $code HTTP status
+     * @param string $body Response body
+     * @param array $response Raw response
+     * @param string $json_error json_last_error_msg()
+     * @return WP_Error
+     */
+    private function describe_non_json(int $code, string $body, array $response, string $json_error): WP_Error {
+        $data = ['status' => $code, 'body_preview' => self::sanitize_error_message(substr($body, 0, 200))];
+        $trimmed = ltrim($body);
+
+        if ($trimmed === '') {
+            return new WP_Error('empty_response', sprintf('The remote store returned an empty response (HTTP %d). This is usually a PHP fatal error on the remote store; check its PHP error log.', $code), $data);
+        }
+
+        $waf = $this->detect_waf($body, $response);
+        if ($waf !== null) {
+            return new WP_Error('waf_blocked', sprintf('%s (HTTP %d)', $waf, $code), $data);
+        }
+
+        // Text printed before the JSON (PHP notices, debug output from a plugin).
+        $json_start = strcspn($body, '{[');
+        if ($json_start > 0 && $json_start < strlen($body)) {
+            json_decode(substr($body, $json_start), true);
+            if (json_last_error() === JSON_ERROR_NONE) {
+                $prefix = trim(preg_replace('/\s+/', ' ', strip_tags(substr($body, 0, min($json_start, 300)))));
+                return new WP_Error(
+                    'polluted_json',
+                    self::sanitize_error_message(sprintf(
+                        'The remote store printed text before the JSON response (HTTP %d): "%s". This is usually a PHP notice or warning; turn off display_errors or fix the plugin on the remote store.',
+                        $code,
+                        mb_substr($prefix, 0, 150)
+                    )),
+                    $data
+                );
+            }
+        }
+
+        if (str_starts_with($trimmed, '<')) {
+            $title = self::html_title($body);
+            $hint = stripos($body, 'maintenance') !== false
+                ? 'The remote store appears to be in maintenance mode'
+                : 'The remote store returned an HTML page instead of JSON; check maintenance mode, caching, security plugins or a login redirect';
+            return new WP_Error(
+                'html_response',
+                self::sanitize_error_message(sprintf('%s (HTTP %d)%s', $hint, $code, $title !== '' ? ': "' . $title . '"' : '')),
+                $data
+            );
+        }
+
+        return new WP_Error('json_decode_error', sprintf('Invalid JSON response: %s (HTTP %d)', $json_error, $code), $data);
+    }
+
+    /**
+     * Recognise firewall and CDN challenge pages.
+     *
+     * @param string $body Response body
+     * @param array $response Raw response
+     * @return string|null Description, or null when no firewall is recognised
+     */
+    private function detect_waf(string $body, array $response): ?string {
+        $header = static fn(string $name): string => strtolower((string) wp_remote_retrieve_header($response, $name));
+        $sample = substr($body, 0, 5000);
+
+        if ($header('cf-mitigated') !== '' || preg_match('/Just a moment\.\.\.|cf-chl-|Attention Required! \| Cloudflare|cf-browser-verification/i', $sample)) {
+            return 'Cloudflare blocked the request with a challenge page. Allow this server\'s IP or the /wp-json/ path in Cloudflare';
+        }
+        if ($header('x-sucuri-id') !== '' || stripos($sample, 'Sucuri WebSite Firewall') !== false) {
+            return 'The Sucuri firewall blocked the request. Allowlist this server\'s IP in Sucuri';
+        }
+        if (stripos($sample, 'wordfence') !== false) {
+            return 'Wordfence blocked the request. Allowlist this server\'s IP in Wordfence on the remote store';
+        }
+        if (preg_match('/mod_?security|Imunify360|Request Rejected|Access Denied - Sucuri/i', $sample)) {
+            return 'A web application firewall blocked the request. Ask the remote host to allowlist this server\'s IP';
+        }
+
+        return null;
+    }
+
+    /**
+     * Title of an HTML page, for error messages.
+     */
+    private static function html_title(string $body): string {
+        if (!preg_match('/<title[^>]*>(.*?)<\/title>/is', substr($body, 0, 10000), $m)) {
+            return '';
+        }
+        $title = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($m[1]), ENT_QUOTES)));
+
+        return mb_substr($title, 0, 100);
+    }
+
+    /**
+     * Seconds from a Retry-After header (delta seconds or an HTTP date).
+     */
+    private static function parse_retry_after(string $value): ?int {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+        if (ctype_digit($value)) {
+            return (int) $value;
+        }
+        $timestamp = strtotime($value);
+
+        return $timestamp === false ? null : max(0, $timestamp - time());
     }
 
     /**
@@ -681,7 +943,8 @@ class WC_Multi_Store_API_Client {
             'http_request_failed',
         ];
 
-        return in_array($error->get_error_code(), $transient_codes);
+        return in_array($error->get_error_code(), $transient_codes, true)
+            && self::error_category($error) !== 'ssl_error';
     }
 
     /**
@@ -693,11 +956,15 @@ class WC_Multi_Store_API_Client {
      */
     private function execute_with_retry(callable $callback, array $args = []): array|\WP_Error {
         $attempt = 0;
+        $started = microtime(true);
 
         while ($attempt < $this->max_retries) {
             $attempt++;
 
+            $attempt_start = microtime(true);
             $response = $callback(...$args);
+            $this->last_meta['attempt_ms'] = (int) round((microtime(true) - $attempt_start) * 1000);
+            $this->last_meta['retries'] = $attempt - 1;
 
             // Success - return response
             if (!is_wp_error($response)) {
@@ -710,39 +977,48 @@ class WC_Multi_Store_API_Client {
                 return $this->redact_error($response);
             }
 
-            // Last attempt - return error
-            if ($attempt >= $this->max_retries) {
-                // Add retry info to error
-                $error_data = $response->get_error_data();
+            // Calculate exponential backoff delay, with jitter (0-1 s) to
+            // prevent a thundering herd.
+            $delay = $this->retry_delay_base * pow(self::BACKOFF_MULTIPLIER, $attempt - 1) + mt_rand(0, 1000) / 1000;
+
+            $error_data = $response->get_error_data();
+            $retry_after = is_array($error_data) && isset($error_data['retry_after']) ? (int) $error_data['retry_after'] : null;
+            if ($retry_after !== null) {
+                $delay = max($delay, (float) $retry_after);
+            }
+
+            $stop_reason = match (true) {
+                $attempt >= $this->max_retries => '',
+                $retry_after !== null && $retry_after > self::MAX_RETRY_AFTER => sprintf('server asked to retry after %ds', $retry_after),
+                (microtime(true) - $started) + $delay > self::RETRY_WINDOW => 'retry window used up',
+                default => null,
+            };
+
+            if ($stop_reason !== null) {
                 if (!is_array($error_data)) {
                     $error_data = ['original_data' => $error_data];
                 }
                 $error_data['retry_attempts'] = $attempt;
+                $suffix = ' (after ' . $attempt . ' attempts' . ($stop_reason !== '' ? '; ' . $stop_reason : '') . ')';
                 return new WP_Error(
                     $response->get_error_code(),
-                    self::sanitize_error_message($response->get_error_message()) . ' (after ' . $attempt . ' attempts)',
+                    self::sanitize_error_message($response->get_error_message()) . $suffix,
                     $error_data
                 );
             }
 
-            // Calculate exponential backoff delay
-            $delay = $this->retry_delay_base * pow(self::BACKOFF_MULTIPLIER, $attempt - 1);
-
-            // Add jitter (random 0-1 seconds) to prevent thundering herd
-            $jitter = mt_rand(0, 1000) / 1000;
-            $total_delay = $delay + $jitter;
-
             // Log retry attempt with sanitized message to avoid exposing credentials
             WC_Multi_Store_Logger::write(sprintf(
-                'Retry attempt %d/%d after %0.2fs for error: %s',
+                'Retry attempt %d/%d after %0.2fs for %s: %s',
                 $attempt,
                 $this->max_retries,
-                $total_delay,
+                $delay,
+                $this->store_url,
                 self::sanitize_error_message($response->get_error_message())
             ), 'warning');
 
             // Sleep before retry
-            usleep((int) round($total_delay * 1000000));
+            usleep((int) round($delay * 1000000));
         }
 
         return new WP_Error('max_retries_exceeded', 'Maximum retry attempts exceeded');
@@ -880,6 +1156,7 @@ class WC_Multi_Store_API_Client {
      */
     public function upload_image(array $image_info): array|\WP_Error {
         $this->enforce_rate_limit();
+        $this->last_meta = [];
         $start_time = microtime(true);
 
         if (isset($image_info['file_path'])) {
@@ -937,14 +1214,14 @@ class WC_Multi_Store_API_Client {
             'Authorization' => 'Basic ' . $media_auth,
         ];
 
-        $response = wp_remote_post($url, [
-            'timeout' => 60,
-            'headers' => $headers,
-            'sslverify' => $this->verify_ssl,
-            'body' => $file_contents,
-        ]);
+        $args = $this->request_args('POST');
+        $args['headers'] = $headers;
+        $args['body'] = $file_contents;
+        $attempt_start = microtime(true);
+        $response = wp_remote_post($url, $args);
+        $this->last_meta['attempt_ms'] = (int) round((microtime(true) - $attempt_start) * 1000);
 
-        $result = $this->process_response($response);
+        $result = $this->expect_object($this->process_response($response), 'POST', 'wp/v2/media');
         $this->track_request('wp/v2/media', 'POST', $start_time, $result, $request_size);
 
         return $result;
@@ -1188,16 +1465,13 @@ class WC_Multi_Store_API_Client {
 
         do {
             $this->enforce_rate_limit();
+            $this->last_meta = [];
             $start_time = microtime(true);
 
             $url = $this->build_url($endpoint);
             $url = add_query_arg($params, $url);
 
-            $raw_response = wp_remote_get($url, [
-                'timeout' => $this->timeout,
-                'headers' => $this->get_headers(),
-                'sslverify' => $this->verify_ssl,
-            ]);
+            $raw_response = wp_remote_get($url, $this->request_args('GET'));
 
             if (is_wp_error($raw_response)) {
                 $this->track_request($endpoint, 'GET', $start_time, $raw_response);
@@ -1212,10 +1486,16 @@ class WC_Multi_Store_API_Client {
             }
 
             $body = wp_remote_retrieve_body($raw_response);
+            if (str_starts_with($body, "\xEF\xBB\xBF")) {
+                $body = substr($body, 3);
+            }
+            $this->last_meta['status'] = $code;
+            $this->last_meta['bytes'] = strlen($body);
             $data = json_decode($body, true);
 
             if (json_last_error() !== JSON_ERROR_NONE) {
-                $error = new \WP_Error('json_decode_error', 'Invalid JSON on page ' . $params['page']);
+                $error = $this->describe_non_json($code, $body, $raw_response, json_last_error_msg());
+                $error = new \WP_Error($error->get_error_code(), $error->get_error_message() . ' on page ' . $params['page'], $error->get_error_data());
                 $this->track_request($endpoint, 'GET', $start_time, $error);
                 return $error;
             }
@@ -1303,6 +1583,48 @@ class WC_Multi_Store_API_Client {
     // ========================================
     // Utility Methods
     // ========================================
+
+    /**
+     * Cheap liveness check: one product ID, one attempt, short timeout.
+     *
+     * @return bool|WP_Error True when the products endpoint answers with a list
+     */
+    public function probe(): bool|\WP_Error {
+        $saved = [$this->max_retries, $this->timeout];
+        $this->max_retries = 1;
+        $this->timeout = 15;
+        try {
+            $result = $this->get('products', ['per_page' => 1, '_fields' => 'id']);
+        } finally {
+            [$this->max_retries, $this->timeout] = $saved;
+        }
+
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return array_is_list($result)
+            ? true
+            : new WP_Error('invalid_response', 'The products endpoint did not return a list.');
+    }
+
+    /**
+     * Check that the API key may write, without changing anything: an empty
+     * batch is a no-op for a read/write key and a 401 for a read-only key.
+     *
+     * @return bool|WP_Error True when writes are allowed
+     */
+    public function check_write_access(): bool|\WP_Error {
+        $saved = $this->max_retries;
+        $this->max_retries = 1;
+        try {
+            $result = $this->post('products/batch', ['create' => [], 'update' => [], 'delete' => []]);
+        } finally {
+            $this->max_retries = $saved;
+        }
+
+        return is_wp_error($result) ? $result : true;
+    }
 
     /**
      * Test connection to store

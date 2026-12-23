@@ -481,3 +481,34 @@
 #wc-mss-trend-chart {
     max-height: 18.75rem;
 }
+
+/* Store API status panel */
+.wc-mss-api-status {
+    display: inline-block;
+    padding: 0.125rem 0.5rem;
+    border-radius: 0.75rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: #f0f0f1;
+    color: #50575e;
+}
+
+.wc-mss-api-status-ok {
+    background: #edfaef;
+    color: #00661f;
+}
+
+.wc-mss-api-status-degraded {
+    background: #fcf9e8;
+    color: #8a6100;
+}
+
+.wc-mss-api-status-down {
+    background: #fcf0f1;
+    color: #a00a12;
+}
+
+.wc-mss-api-reasons {
+    margin: 0.25rem 0 0;
+    font-size: 0.75rem;
+}

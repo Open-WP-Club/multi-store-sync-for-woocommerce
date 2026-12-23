@@ -907,6 +907,7 @@ class WC_Multi_Store_Queue_Manager {
             $stored_extra = is_array($decoded_extra) ? $decoded_extra : [];
 
             $result = null;
+            $store_failures_before = WC_Multi_Store_Circuit_Breaker::store_failure_count($store_url);
             try {
                 // Get store config from pre-loaded stores
                 if (!isset($stores[$store_url])) {
@@ -955,7 +956,8 @@ class WC_Multi_Store_Queue_Manager {
                         $product_id,
                         $store_url,
                         (string) ($result['message'] ?? 'Unknown error'),
-                        $result['error_code'] ?? null
+                        $result['error_code'] ?? null,
+                        store_level: WC_Multi_Store_Circuit_Breaker::store_failure_count($store_url) > $store_failures_before
                     );
                     $error_count++;
                     if ($notify) $notify('error', $error_message);
@@ -965,7 +967,14 @@ class WC_Multi_Store_Queue_Manager {
 
             } catch (\Throwable $e) {
                 $result = null;
-                $exception_message = $this->record_item_failure($item_id, $product_id, $store_url, $e->getMessage(), classify: false);
+                $exception_message = $this->record_item_failure(
+                    $item_id,
+                    $product_id,
+                    $store_url,
+                    $e->getMessage(),
+                    classify: false,
+                    store_level: WC_Multi_Store_Circuit_Breaker::store_failure_count($store_url) > $store_failures_before
+                );
                 $error_count++;
                 $processed++;
                 if ($notify) $notify('error', $exception_message);
@@ -1230,7 +1239,8 @@ class WC_Multi_Store_Queue_Manager {
         string $store_url,
         string $message,
         ?string $error_code = null,
-        bool $classify = true
+        bool $classify = true,
+        bool $store_level = false
     ): string {
         $message = WC_Multi_Store_API_Client::sanitize_error_message($message);
         $local_enqueue_error = $error_code === 'full_sync_enqueue_failed';
@@ -1242,11 +1252,16 @@ class WC_Multi_Store_Queue_Manager {
 
         WC_Multi_Store_Queue_Table::mark_failed($item_id, $message, $no_retry);
         WC_Multi_Store_Email_Notifications::trigger_sync_failed($product_id, $store_url, $message);
-        if (!$no_retry && !$local_enqueue_error) {
-            WC_Multi_Store_Circuit_Breaker::record_failure($store_url);
-            if (WC_Multi_Store_Circuit_Breaker::is_open($store_url)) {
-                WC_Multi_Store_Email_Notifications::trigger_api_error($store_url, $message);
-            }
+        // Only failures of the store itself (connection, 5xx, 429, auth,
+        // firewall) count toward the circuit; a 400 for one product's data
+        // says nothing about the store's health.
+        if ($store_level && !$no_retry && !$local_enqueue_error
+            && WC_Multi_Store_Circuit_Breaker::record_failure($store_url, $message)) {
+            WC_Multi_Store_API_Monitor::alert(
+                $store_url,
+                'circuit_open',
+                sprintf('Syncing to this store is paused after repeated failures. Last error: %s', $message)
+            );
         }
 
         return $message;

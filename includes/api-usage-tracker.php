@@ -77,6 +77,8 @@ class WC_Multi_Store_API_Usage_Tracker {
             response_size int(11) DEFAULT NULL,
             success tinyint(1) DEFAULT 1,
             error_message text DEFAULT NULL,
+            error_code varchar(64) DEFAULT NULL,
+            retries tinyint(3) unsigned NOT NULL DEFAULT 0,
             created_at datetime DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY  (id),
             KEY store_url (store_url),
@@ -118,6 +120,8 @@ class WC_Multi_Store_API_Usage_Tracker {
             'response_size' => $result['response_size'] ?? null,
             'success'       => isset($result['success']) ? ($result['success'] ? 1 : 0) : 1,
             'error_message' => $result['error_message'] ?? null,
+            'error_code'    => isset($result['error_code']) && $result['error_code'] !== '' ? substr((string) $result['error_code'], 0, 64) : null,
+            'retries'       => min(255, max(0, (int) ($result['retries'] ?? 0))),
             'created_at'    => current_time('mysql'),
         ];
 
@@ -159,6 +163,8 @@ class WC_Multi_Store_API_Usage_Tracker {
             'response_size' => '%d',
             'success'       => '%d',
             'error_message' => '%s',
+            'error_code'    => '%s',
+            'retries'       => '%d',
             'created_at'    => '%s',
         ];
 
@@ -400,6 +406,129 @@ class WC_Multi_Store_API_Usage_Tracker {
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live API usage aggregates use a custom table and must include the latest buffered writes.
         return $wpdb->get_results($sql, ARRAY_A);
+    }
+
+    /**
+     * SQL condition for failures caused by the store rather than by one
+     * request's data: transport errors (no status), unexpected 2xx/3xx bodies,
+     * 5xx, 401, 403 and 429. Plain 4xx validation errors are left out.
+     */
+    public const string STORE_ERROR_SQL = 'success = 0 AND (status_code IS NULL OR status_code < 400 OR status_code >= 500 OR status_code IN (401, 403, 429))';
+
+    /**
+     * Per-store request health for a time window, keyed by store URL.
+     *
+     * @param int $from_seconds_ago Window start, in seconds before now
+     * @param int $to_seconds_ago   Window end, in seconds before now (0 = now)
+     * @return array<string, array{calls:int, errors:int, store_errors:int, retried:int, avg_ms:int, max_ms:int, last_success_at:?string, last_error_at:?string}>
+     */
+    public static function get_store_window_stats(int $from_seconds_ago, int $to_seconds_ago = 0): array {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+        $store_error_sql = self::STORE_ERROR_SQL;
+        $until_sql = $to_seconds_ago > 0 ? $wpdb->prepare(' AND created_at < %s', self::local_time($to_seconds_ago)) : '';
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Live API health aggregates from a custom table. The table name and the store-error condition are fixed strings; the dates are bound by prepare().
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT store_url,
+                    COUNT(*) AS calls,
+                    SUM(success = 0) AS errors,
+                    SUM({$store_error_sql}) AS store_errors,
+                    SUM(retries > 0) AS retried,
+                    ROUND(AVG(CASE WHEN success = 1 THEN response_time END)) AS avg_ms,
+                    MAX(response_time) AS max_ms,
+                    MAX(CASE WHEN success = 1 THEN created_at END) AS last_success_at,
+                    MAX(CASE WHEN success = 0 THEN created_at END) AS last_error_at
+                FROM {$table_name}
+                WHERE created_at >= %s{$until_sql}
+                GROUP BY store_url",
+                self::local_time($from_seconds_ago)
+            ),
+            ARRAY_A
+        );
+
+        $stats = [];
+        foreach ((array) $rows as $row) {
+            $stats[(string) $row['store_url']] = [
+                'calls'           => (int) $row['calls'],
+                'errors'          => (int) $row['errors'],
+                'store_errors'    => (int) $row['store_errors'],
+                'retried'         => (int) $row['retried'],
+                'avg_ms'          => (int) $row['avg_ms'],
+                'max_ms'          => (int) $row['max_ms'],
+                'last_success_at' => $row['last_success_at'] ?: null,
+                'last_error_at'   => $row['last_error_at'] ?: null,
+            ];
+        }
+
+        return $stats;
+    }
+
+    /**
+     * Latest successful and failed request for one store.
+     *
+     * @param string $store_url Store URL
+     * @return array{last_success_at:?string, last_error:?array}
+     */
+    public static function get_store_last_events(string $store_url): array {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Live API health from a custom table; the table name is fixed and the store URL is bound by prepare().
+        $last_success = $wpdb->get_var($wpdb->prepare(
+            "SELECT created_at FROM {$table_name} WHERE store_url = %s AND success = 1 ORDER BY created_at DESC LIMIT 1",
+            $store_url
+        ));
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Live API health from a custom table; the table name is fixed and the store URL is bound by prepare().
+        $last_error = $wpdb->get_row($wpdb->prepare(
+            "SELECT endpoint, method, status_code, error_code, error_message, retries, created_at FROM {$table_name} WHERE store_url = %s AND success = 0 ORDER BY created_at DESC LIMIT 1",
+            $store_url
+        ), ARRAY_A);
+
+        return [
+            'last_success_at' => $last_success ? (string) $last_success : null,
+            'last_error'      => is_array($last_error) ? $last_error : null,
+        ];
+    }
+
+    /**
+     * Most frequent error codes for one store in a time window.
+     *
+     * @param string $store_url        Store URL
+     * @param int    $from_seconds_ago Window start, in seconds before now
+     * @param int    $limit            Number of codes
+     * @return array<int, array{code:string, count:int}>
+     */
+    public static function get_top_error_codes(string $store_url, int $from_seconds_ago, int $limit = 3): array {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . self::TABLE_NAME;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Live API health from a custom table; the table name is fixed and every value is bound by prepare().
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT COALESCE(error_code, CONCAT('HTTP ', COALESCE(status_code, '?'))) AS code, COUNT(*) AS n
+            FROM {$table_name}
+            WHERE store_url = %s AND success = 0 AND created_at >= %s
+            GROUP BY code
+            ORDER BY n DESC
+            LIMIT %d",
+            $store_url,
+            self::local_time($from_seconds_ago),
+            $limit
+        ), ARRAY_A);
+
+        return array_map(static fn($row) => ['code' => (string) $row['code'], 'count' => (int) $row['n']], (array) $rows);
+    }
+
+    /**
+     * MySQL datetime in the site timezone, matching current_time('mysql')
+     * which created_at is written with.
+     */
+    private static function local_time(int $seconds_ago): string {
+        return wp_date('Y-m-d H:i:s', time() - $seconds_ago);
     }
 
     /**

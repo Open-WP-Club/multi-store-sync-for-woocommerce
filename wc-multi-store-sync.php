@@ -4,7 +4,7 @@
  * Plugin Name: WooCommerce Multi-Store Sync
  * Plugin URI: https://openwpclub.com/plugins/multi-store-sync-for-woocommerce/
  * Description: Professional multi-store product synchronization for WooCommerce - standalone implementation with advanced features
- * Version: 5.7.6
+ * Version: 5.7.7
  * Author: Gabriel Kanev - OpenWPClub
  * Author URI: https://gkanev.com
  * License: GPLv3 or later
@@ -27,7 +27,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('WC_MSS_VERSION', '5.7.6');
+define('WC_MSS_VERSION', '5.7.7');
 define('WC_MSS_PLUGIN_FILE', __FILE__);
 define('WC_MSS_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('WC_MSS_PLUGIN_URL', plugin_dir_url(__FILE__));
@@ -45,7 +45,7 @@ add_action('before_woocommerce_init', function() {
  */
 class WC_Multi_Store_Sync {
 
-    private const DB_VERSION = '1.10';
+    private const DB_VERSION = '1.11';
 
     /**
      * Single instance of the class
@@ -214,6 +214,7 @@ class WC_Multi_Store_Sync {
         new WC_Multi_Store_Action_Scheduler_Manager();
         new WC_Multi_Store_Webhook_Receiver();
         new WC_Multi_Store_Health_Check();
+        new WC_Multi_Store_API_Monitor();
     }
 
     /**
@@ -570,6 +571,7 @@ class WC_Multi_Store_Sync {
 
         // Clear health check schedule
         WC_Multi_Store_Health_Check::unschedule_health_check();
+        WC_Multi_Store_API_Monitor::unschedule();
 
         // Clear weekly verification schedule
         WC_Multi_Store_Weekly_Sync_Verifier::unschedule_verification();

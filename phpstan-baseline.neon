@@ -303,7 +303,7 @@ parameters:
 		-
 			message: '#^Unreachable statement \- code above always terminates\.$#'
 			identifier: deadCode.unreachable
-			count: 12
+			count: 15
 			path: includes/store-health-check.php
 
 		-

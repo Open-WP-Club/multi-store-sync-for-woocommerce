@@ -1,6 +1,6 @@
 {
   "name": "multi-store-sync-for-woocommerce",
-  "version": "5.7.6",
+  "version": "5.7.7",
   "private": true,
   "description": "Browser asset build and JavaScript tests for Multi-Store Sync for WooCommerce",
   "scripts": {

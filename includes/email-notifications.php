@@ -38,6 +38,7 @@ class WC_Multi_Store_Email_Notifications {
         // Hook into sync events
         add_action('wc_mss_sync_failed', $this->send_failed_sync_notification(...), 10, 3);
         add_action('wc_mss_api_error', $this->send_api_error_notification(...), 10, 2);
+        add_action('wc_mss_store_alert', $this->send_store_alert_notification(...), 10, 3);
         add_action('wc_mss_low_stock_detected', $this->send_low_stock_notification(...), 10, 3);
         add_action('wc_mss_conflict_detected', $this->send_conflict_notification(...), 10, 4);
     }
@@ -213,6 +214,40 @@ class WC_Multi_Store_Email_Notifications {
         $message = $this->load_template('api-error', $data);
 
         $this->send_email($settings['recipient_email'], $subject, $message);
+    }
+
+    /**
+     * Send a store API alert raised by the API monitor. The monitor throttles
+     * each store and kind itself, so the shared daily slot is not used: an
+     * alert for one store must not hide a different problem on another.
+     *
+     * @param string $store_url Store URL
+     * @param string $kind Alert kind (auth, waf, redirect, circuit_open, degraded, down, version_change)
+     * @param string $message What happened and what to check
+     */
+    public function send_store_alert_notification(string $store_url, string $kind, string $message): void {
+        $settings = self::get_settings();
+
+        if (empty($settings['enabled']) || empty($settings['api_error_enabled'])) {
+            return;
+        }
+
+        $subject = sprintf(
+            /* translators: 1: site name, 2: remote store host, 3: alert title. */
+            __('[%1$s] Store API alert: %2$s (%3$s)', 'multi-store-sync-for-woocommerce'),
+            get_bloginfo('name'),
+            (string) wp_parse_url($store_url, PHP_URL_HOST),
+            WC_Multi_Store_API_Monitor::alert_label($kind)
+        );
+
+        $data = [
+            'store_url'     => $store_url,
+            'error_message' => $message,
+            'timestamp'     => current_time('mysql'),
+            'settings_url'  => function_exists('admin_url') ? admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=api-usage') : '',
+        ];
+
+        $this->send_email($settings['recipient_email'], $subject, $this->load_template('api-error', $data));
     }
 
     /**

@@ -37,6 +37,7 @@ if (function_exists('as_unschedule_all_actions')) {
         'wc_multi_store_weekly_verification',
         'wc_multi_store_sync_remote_orders',
         'wc_multi_store_health_check',
+        'wc_mss_api_monitor',
         'wc_mss_send_daily_summary',
         'wc_mss_archive_history',
         'wc_mss_orphan_auto_trash',
@@ -107,3 +108,8 @@ $wpdb->query(
      WHERE option_name LIKE '\_transient\_wc\_mss\_%'
         OR option_name LIKE '\_transient\_timeout\_wc\_mss\_%'"
 );
+
+// -------------------------------------------------------------------------
+// 5. Delete per-user plugin data.
+// -------------------------------------------------------------------------
+delete_metadata('user', 0, 'wc_mss_api_notice_dismissed', '', true);

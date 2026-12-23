@@ -576,9 +576,14 @@ class QueueManagerProcessTest extends WC_Multi_Store_TestCase
 
         Functions\when('wc_get_product')->justReturn($mockProduct);
 
+        // The API client notes a store-level failure (a timeout) while the
+        // engine runs; only such failures count toward the circuit.
         $this->mockSyncEngine->shouldReceive('sync_product_to_store')
             ->once()
-            ->andReturn(['success' => false, 'message' => 'Remote API timed out']);
+            ->andReturnUsing(function () {
+                WC_Multi_Store_Circuit_Breaker::note_store_failure('https://store1.com', 'timeout');
+                return ['success' => false, 'message' => 'Remote API timed out'];
+            });
 
         // Circuit breaker is one failure away from its default threshold (10) —
         // this failure should push it over and open the circuit. get_transient/
@@ -596,8 +601,8 @@ class QueueManagerProcessTest extends WC_Multi_Store_TestCase
         });
 
         $api_error_triggered = false;
-        Functions\when('do_action')->alias(function ($hook) use (&$api_error_triggered) {
-            if ($hook === 'wc_mss_api_error') {
+        Functions\when('do_action')->alias(function ($hook, ...$args) use (&$api_error_triggered) {
+            if ($hook === 'wc_mss_store_alert' && $args[1] === 'circuit_open') {
                 $api_error_triggered = true;
             }
         });

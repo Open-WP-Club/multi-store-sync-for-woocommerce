@@ -186,7 +186,7 @@ class CircuitBreakerTest extends WC_Multi_Store_TestCase
     public function test_status_of_unknown_store_is_closed_with_no_history(): void
     {
         $this->assertSame(
-            ['open' => false, 'consecutive_errors' => 0, 'closes_at' => null, 'seconds_remaining' => 0],
+            ['open' => false, 'consecutive_errors' => 0, 'closes_at' => null, 'seconds_remaining' => 0, 'opened_at' => null, 'last_error' => ''],
             WC_Multi_Store_Circuit_Breaker::get_status(self::STORE_A)
         );
         $this->assertFalse(WC_Multi_Store_Circuit_Breaker::is_open(self::STORE_A));

@@ -133,7 +133,9 @@ class WC_Multi_Store_Health_Check {
 
             // Check 1: Basic connectivity
             $result['checks']['connectivity'] = ['status' => 'checking'];
-            $response = $api->test_connection();
+            // Only the environment section is needed; _fields keeps the
+            // remote store from building the full (slow) status report.
+            $response = $api->get('system_status', ['_fields' => 'environment']);
 
             $response_time = round((microtime(true) - $start_time) * 1000, 2);
             $result['response_time'] = $response_time;
@@ -161,10 +163,16 @@ class WC_Multi_Store_Health_Check {
 
             // Check 2: API version compatibility
             $result['checks']['api_version'] = ['status' => 'checking'];
-            if (isset($response['routes']) || isset($response['namespace'])) {
+            $environment = is_array($response['environment'] ?? null) ? $response['environment'] : [];
+            if (!empty($environment['version'])) {
                 $result['checks']['api_version'] = [
                     'status' => 'pass',
-                    'message' => 'WooCommerce REST API v3 available',
+                    'message' => sprintf(
+                        'WooCommerce %s, WordPress %s, PHP %s',
+                        (string) $environment['version'],
+                        (string) ($environment['wp_version'] ?? '?'),
+                        (string) ($environment['php_version'] ?? '?')
+                    ),
                 ];
             } else {
                 $result['checks']['api_version'] = [
@@ -206,6 +214,27 @@ class WC_Multi_Store_Health_Check {
                     'message' => 'Not using HTTPS',
                 ];
             }
+
+            // Check 5: the key may write. A read-only key passes every read
+            // above and only fails when a product is created or updated.
+            $write = $api->check_write_access();
+            $write_ok = null;
+            if (!is_wp_error($write)) {
+                $write_ok = true;
+                $result['checks']['write_access'] = ['status' => 'pass', 'message' => 'API key can write'];
+            } elseif (WC_Multi_Store_API_Client::error_category($write) === 'auth_error') {
+                $write_ok = false;
+                $result['checks']['write_access'] = ['status' => 'fail', 'message' => 'API key cannot write: ' . $write->get_error_message()];
+            } else {
+                $result['checks']['write_access'] = ['status' => 'warning', 'message' => 'Write access could not be checked: ' . $write->get_error_message()];
+            }
+
+            WC_Multi_Store_API_Monitor::record_health_details(
+                $store_url,
+                $environment,
+                $write_ok,
+                is_wp_error($write) ? $write->get_error_message() : ''
+            );
 
             // Overall health determination
             $has_failures = false;

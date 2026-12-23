@@ -92,10 +92,10 @@ class ApiClientSecurityTest extends WC_Multi_Store_TestCase
     public function test_sanitize_redacts_long_alphanumeric_tokens(): void
     {
         $client = $this->createClient();
-        $msg = 'Token abcdefghij1234567890 is invalid';
+        $msg = 'Token abcdefghij1234567890abcdefghij12 is invalid';
         $result = $this->invoke($client, 'sanitize_error_message', [$msg]);
 
-        $this->assertStringNotContainsString('abcdefghij1234567890', $result);
+        $this->assertStringNotContainsString('abcdefghij1234567890abcdefghij12', $result);
         $this->assertStringContainsString('[REDACTED]', $result);
     }
 

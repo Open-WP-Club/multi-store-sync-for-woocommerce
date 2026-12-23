@@ -268,6 +268,14 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             exit;
         }
 
+        if (isset($_POST['wc_mss_run_api_monitor'])) {
+            check_admin_referer('wc_mss_run_api_monitor');
+            if (current_user_can('manage_woocommerce')) {
+                (new WC_Multi_Store_API_Monitor())->run();
+                WC_Admin_Settings::add_message(__('Store API status updated.', 'multi-store-sync-for-woocommerce'));
+            }
+        }
+
         // Handle clear API usage data
         if (isset($_POST['wc_mss_clear_api_usage'])) {
             check_admin_referer('wc_mss_clear_api_usage');

@@ -599,14 +599,32 @@ wp db query "SELECT * FROM wp_wc_mss_queue ORDER BY created_at DESC LIMIT 20"
 
 ## Common Error Messages
 
+### Store API Status and alerts
+
+**WooCommerce → Settings → Multi-Store Sync → API Usage → Store API Status** shows, per store: status, calls and errors in the last hour and 24 hours, response time against the store's usual time, the last success, the last error with its HTTP status and WooCommerce error code, the remote versions and whether the API key can write. **Check now** reruns the check.
+
+The monitor runs every 15 minutes from recorded API calls. It makes one test request (`GET products?per_page=1&_fields=id`) only for stores with no successful call in 30 minutes. A store is **Degraded** when 25% of its calls fail, its error rate is three times its usual rate, 10% of its calls need a retry, or its responses are three times slower than usual. It is **Failing** when the circuit breaker is open, the test request fails, the key is read-only, or credentials, a firewall or a redirect stopped a request in the last hour.
+
+Failing and degraded stores show as an admin notice. **Hide until something changes** hides the notice until a store's status changes. With API error emails on, each kind of alert is emailed at most once per store every 6 hours.
+
+| Error code | Meaning | Fix |
+|---|---|---|
+| `waf_blocked` | Cloudflare, Sucuri, Wordfence or another firewall answered | Allowlist this server's IP or `/wp-json/` on the remote store |
+| `html_response` | An HTML page came back instead of JSON | Check maintenance mode, caching or security plugins, login redirects |
+| `polluted_json` | Text (usually a PHP notice) was printed before the JSON | Turn off `display_errors` or fix the plugin on the remote store |
+| `empty_response` | Empty body, usually a PHP fatal error | Check the remote PHP error log |
+| `redirect_detected` / `unexpected_list_response` | The store URL redirects (http→https, www) | Set the store URL to the final address |
+| `auth_error` with `woocommerce_rest_*` | Credentials rejected or no permission | Check the key exists, is Read/Write and its user can manage WooCommerce |
+| `timeout`, `connect_error`, `dns_error`, `ssl_error` | Connection problems | Check the store is online, DNS and the SSL certificate |
+
 ### "cURL error 28: Operation timed out"
 
-**Meaning:** Request to remote store took too long
+**Meaning:** Request to remote store took too long. Requests time out after 60 seconds, or 10 seconds to connect. A call is retried only within its first 30 seconds, so one slow store cannot hold a background worker for minutes.
 
 **Solutions:**
 - Check remote store is online
 - Check network connection
-- Increase timeout (coming in future update)
+- Check the remote store's response time in the Store API Status panel
 - Contact remote hosting provider
 
 ---

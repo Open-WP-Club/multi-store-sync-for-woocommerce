@@ -172,6 +172,11 @@ abstract class WC_Multi_Store_TestCase extends \PHPUnit\Framework\TestCase
         // API retry backoff, rate limiting and queue throttling must not really
         // sleep (see tests/php/patchwork.json, which makes usleep redefinable).
         Monkey\Functions\when('usleep')->justReturn(null);
+        WC_Multi_Store_Circuit_Breaker::reset_store_failures_for_testing();
+        WC_Multi_Store_API_Monitor::reset_for_testing();
+        Monkey\Functions\when('wp_remote_retrieve_header')->alias(
+            static fn($response, $header) => is_array($response) ? ($response['headers'][$header] ?? '') : ''
+        );
 
         $cache_generation = 0;
         Monkey\Functions\when('wp_generate_uuid4')->alias(static function () use (&$cache_generation): string {

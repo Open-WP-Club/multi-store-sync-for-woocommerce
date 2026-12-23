@@ -19,6 +19,14 @@ class WC_Multi_Store_Circuit_Breaker {
 
     const string TRANSIENT_PREFIX = 'wc_mss_cb_';
 
+    /**
+     * Store-level API failures seen by this PHP process, per store URL. The
+     * queue compares the count before and after an item to decide whether
+     * the item failed because of the store or because of its own data.
+     * @var array<string, int>
+     */
+    private static array $store_failures = [];
+
     private static ?int $cached_threshold = null;
     private static ?int $cached_duration  = null;
 
@@ -39,6 +47,25 @@ class WC_Multi_Store_Circuit_Breaker {
     public static function clear_config_cache(): void {
         self::$cached_threshold = null;
         self::$cached_duration  = null;
+    }
+
+    /**
+     * Note a store-level API failure (connection, 5xx, 429, auth, firewall).
+     * Called by the API client; counted only in this process.
+     */
+    public static function note_store_failure(string $store_url, string $category = ''): void {
+        self::$store_failures[$store_url] = (self::$store_failures[$store_url] ?? 0) + 1;
+    }
+
+    /**
+     * Store-level failures noted in this process for a store.
+     */
+    public static function store_failure_count(string $store_url): int {
+        return self::$store_failures[$store_url] ?? 0;
+    }
+
+    public static function reset_store_failures_for_testing(): void {
+        self::$store_failures = [];
     }
 
     /**
@@ -64,7 +91,7 @@ class WC_Multi_Store_Circuit_Breaker {
      * long-running process — dropping a failure record on lock contention
      * would be worse than briefly waiting for it.
      */
-    public static function record_failure(string $store_url): void {
+    public static function record_failure(string $store_url, string $last_error = ''): bool {
         global $wpdb;
 
         $lock_name     = 'wc_mss_cb_' . md5($store_url);
@@ -74,6 +101,10 @@ class WC_Multi_Store_Circuit_Breaker {
         try {
             $state = self::get_state($store_url);
             $state['consecutive_errors']++;
+            $opened_now = false;
+            if ($last_error !== '') {
+                $state['last_error'] = mb_substr($last_error, 0, 300);
+            }
 
             $threshold     = self::threshold();
             $open_duration = self::open_duration();
@@ -81,6 +112,7 @@ class WC_Multi_Store_Circuit_Breaker {
             if ($state['consecutive_errors'] >= $threshold && $state['open_until'] <= time()) {
                 $state['open_until'] = time() + $open_duration;
                 $state['opened_at']  = time();
+                $opened_now = true;
 
                 WC_Multi_Store_Logger::write(sprintf(
                     'Circuit breaker OPENED for %s after %d consecutive errors — pausing requests for %d minutes.',
@@ -97,6 +129,8 @@ class WC_Multi_Store_Circuit_Breaker {
                 $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
             }
         }
+
+        return $opened_now;
     }
 
     /**
@@ -109,6 +143,7 @@ class WC_Multi_Store_Circuit_Breaker {
         $state['consecutive_errors'] = 0;
         $state['open_until']         = 0;
         $state['opened_at']          = 0;
+        unset($state['last_error']);
 
         if ($was_open) {
             WC_Multi_Store_Logger::write(sprintf(
@@ -134,6 +169,8 @@ class WC_Multi_Store_Circuit_Breaker {
             'consecutive_errors' => $state['consecutive_errors'],
             'closes_at'          => $is_open ? $state['open_until'] : null,
             'seconds_remaining'  => $is_open ? max(0, $state['open_until'] - time()) : 0,
+            'opened_at'          => $is_open ? (int) $state['opened_at'] : null,
+            'last_error'         => (string) ($state['last_error'] ?? ''),
         ];
     }
 

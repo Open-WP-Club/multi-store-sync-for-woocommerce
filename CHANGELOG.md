@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.7.7
+
+- Add a store API monitor. Every 15 minutes it reads recorded API calls and compares each store's error rate, retries and response time with its usual values. It probes stores with no successful call for 30 minutes. Problems show as an admin notice, in a new Store API Status panel on the API Usage page and, when API error emails are on, by email.
+- Alert at once when a store rejects the API credentials, a firewall blocks requests or a redirect turns writes into reads. The daily health check now also checks that the key can write and reports remote WooCommerce, WordPress and PHP version changes.
+- Name common failure pages instead of reporting "Invalid JSON": Cloudflare, Sucuri, Wordfence and other firewall blocks, maintenance and login pages, PHP notices printed before the JSON, and empty responses.
+- Writes no longer follow redirects, and a write answered with a list is an error.
+- Honour Retry-After. Lower the request timeout to 60 seconds with a 10-second connect timeout, and start retries only in the first 30 seconds of a call, so one slow store cannot hold a background worker for minutes.
+- Record the HTTP status, the WooCommerce error code and the retry count of every API call. Error codes and SKUs stay readable in logs; only credentials are redacted.
+- The circuit breaker counts only store failures (connection, 5xx, 429, 401/403, firewall). Validation errors for one product no longer pause syncing to the store.
+
 ## 5.7.6
 
 - Group store connection diagnostics in the store edit screen and remove the plugin settings container background.
