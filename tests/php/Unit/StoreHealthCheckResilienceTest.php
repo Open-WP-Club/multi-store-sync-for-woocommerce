@@ -77,7 +77,7 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
 
     private function enableMail(array $extra = []): void
     {
-        $this->options['wc_multi_store_sync_email_settings'] = ['notifications_enabled' => true] + $extra;
+        $this->options['wc_multi_store_sync_email_settings'] = ['enabled' => true] + $extra;
         $this->options['admin_email'] = 'admin@example.com';
     }
 
@@ -150,7 +150,7 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
 
     public function test_alert_is_skipped_silently_when_notifications_are_off(): void
     {
-        foreach ([[], ['notifications_enabled' => false], ['notifications_enabled' => 0], ['notifications_enabled' => '']] as $settings) {
+        foreach ([[], ['enabled' => false], ['enabled' => 0], ['enabled' => '']] as $settings) {
             $this->options['wc_multi_store_sync_email_settings'] = $settings;
             foreach (range(1, 3) as $_) {
                 $this->track('https://off' . count($this->mails) . '.example.com', false);
@@ -162,7 +162,7 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
 
     public function test_alert_goes_to_configured_recipients_and_names_the_store_host_only_in_the_subject(): void
     {
-        $this->enableMail(['recipients' => 'ops@example.com']);
+        $this->enableMail(['recipient_email' => 'ops@example.com']);
 
         foreach (range(1, 3) as $_) {
             $this->track('https://user:pw@shop.example.com/path?consumer_key=ck_SECRET', false, 'HTTP 500');
@@ -184,6 +184,51 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
         }
 
         $this->assertSame('admin@example.com', $this->mails[0][0]);
+    }
+
+    public function test_alert_follows_the_settings_the_email_page_saves(): void
+    {
+        // Exactly what WC_Multi_Store_WC_Settings_Integration stores.
+        $this->options['wc_multi_store_sync_email_settings'] = [
+            'enabled' => true,
+            'recipient_email' => 'shop@example.com',
+            'failed_sync_enabled' => true,
+            'daily_summary_enabled' => false,
+            'low_stock_enabled' => false,
+            'low_stock_threshold' => 10,
+            'api_error_enabled' => true,
+            'stock_approval_enabled' => false,
+            'daily_summary_time' => '08:00',
+        ];
+
+        foreach (range(1, 3) as $_) {
+            $this->track('https://a.example.com', false);
+        }
+
+        $this->assertCount(1, $this->mails);
+        $this->assertSame('shop@example.com', $this->mails[0][0]);
+    }
+
+    public function test_alert_is_skipped_when_api_error_alerts_are_off(): void
+    {
+        $this->enableMail(['recipient_email' => 'shop@example.com', 'api_error_enabled' => false]);
+
+        foreach (range(1, 3) as $_) {
+            $this->track('https://a.example.com', false);
+        }
+
+        $this->assertSame([], $this->mails);
+    }
+
+    public function test_the_old_unsaved_keys_do_not_turn_the_alert_on(): void
+    {
+        $this->options['wc_multi_store_sync_email_settings'] = ['notifications_enabled' => true, 'recipients' => 'ops@example.com'];
+
+        foreach (range(1, 3) as $_) {
+            $this->track('https://a.example.com', false);
+        }
+
+        $this->assertSame([], $this->mails);
     }
 
     // ── run / check_and_update ────────────────────────────────────
@@ -317,7 +362,7 @@ class StoreHealthCheckResilienceTest extends WC_Multi_Store_TestCase
     #[DataProvider('emptyRecipientsProvider')]
     public function test_empty_recipients_fall_back_to_the_admin_email(mixed $recipients): void
     {
-        $this->enableMail(['recipients' => $recipients]);
+        $this->enableMail(['recipient_email' => $recipients]);
 
         foreach (range(1, 3) as $_) {
             $this->track('https://a.example.com', false);

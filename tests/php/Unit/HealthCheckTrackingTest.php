@@ -105,7 +105,7 @@ class HealthCheckTrackingTest extends WC_Multi_Store_TestCase
                 return $stored_counts;
             }
             if ($key === 'wc_multi_store_sync_email_settings') {
-                return ['notifications_enabled' => true, 'recipients' => 'admin@test.com'];
+                return ['enabled' => true, 'recipient_email' => 'admin@test.com'];
             }
             if ($key === 'admin_email') {
                 return 'admin@test.com';
@@ -211,7 +211,7 @@ class HealthCheckTrackingTest extends WC_Multi_Store_TestCase
 
         Functions\when('get_option')->alias(function ($key, $default = false) {
             if ($key === 'wc_multi_store_sync_email_settings') {
-                return ['notifications_enabled' => false];
+                return ['enabled' => false];
             }
             return $default;
         });
@@ -237,7 +237,7 @@ class HealthCheckTrackingTest extends WC_Multi_Store_TestCase
 
         Functions\when('get_option')->alias(function ($key, $default = false) {
             if ($key === 'wc_multi_store_sync_email_settings') {
-                return ['notifications_enabled' => true]; // No 'recipients'
+                return ['enabled' => true]; // No 'recipient_email' saved
             }
             if ($key === 'admin_email') {
                 return 'fallback@test.com';

@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.1.1
+
+- Fix the Store Health Alert email, which was never sent. It read settings the email page does not save. It now goes to the address under **Settings → Email Notifications** when a remote store fails three health checks in a row, if email notifications and **API error and store health alerts** are on.
+
 ## 6.1.0
 
 - Follow orders edited on a remote store after their stock was taken. More of a product, or a product added, waits for approval as a deduction of the difference. Less of one, or a product removed, waits as a return of the difference. Edits never change stock without approval, even when new orders deduct automatically. Returns still never give back more than the order took, edits included. An edit to an order whose deduction is still waiting updates the waiting deduction. Orders handled before this version are compared from their next delivery on.

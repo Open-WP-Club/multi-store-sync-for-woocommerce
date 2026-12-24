@@ -992,7 +992,8 @@ Tick the order statuses that return stock: **Cancelled**, **Refunded** and **Fai
 ### Missed Orders and Broken Webhooks
 
 - **Missed orders:** after each import of remote orders (Remote Orders, daily), the plugin compares the imported orders with what the webhook handled. An order that changed no stock, or a cancellation that was never returned, appears under Stock Approvals with the note "No webhook delivered this order". Missed orders always wait for approval. Checking starts from the first import after updating to 6.0.0.
-- **Webhook check:** the daily store health check reads each remote store's webhooks. If none sends orders here, if it is paused or disabled, if it uses another store's delivery URL, or if it only sends new orders, the store's status says so, a store alert is raised (emailed when API error alerts are on), and Stock Approvals shows a warning. WooCommerce disables a webhook by itself after repeated failed deliveries; set it back to **Active** on the remote store, and orders missed meanwhile appear after the next import.
+- **Store down email:** when a remote store fails three health checks in a row, one email goes to the address under **Settings → Email Notifications**, if email notifications and **API error and store health alerts** are on. It is sent again only after the store has recovered and failed three times more.
+- **Webhook check:** the daily store health check reads each remote store's webhooks. If none sends orders here, if it is paused or disabled, if it uses another store's delivery URL, or if it only sends new orders, the store's status says so, a store alert is raised (emailed when **API error and store health alerts** are on), and Stock Approvals shows a warning. WooCommerce disables a webhook by itself after repeated failed deliveries; set it back to **Active** on the remote store, and orders missed meanwhile appear after the next import.
 
 ### Security
 

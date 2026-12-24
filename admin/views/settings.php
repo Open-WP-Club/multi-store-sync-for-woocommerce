@@ -989,7 +989,7 @@ if (!defined('ABSPATH')) {
                             <label class="wc-mss-field-label">
                                 <input type="checkbox" name="email_api_error_enabled" value="1"
                                        <?php checked(!empty($email_settings['api_error_enabled'])); ?>>
-                                <?php esc_html_e('API error alerts (once per day)', 'multi-store-sync-for-woocommerce'); ?>
+                                <?php esc_html_e('API error and store health alerts', 'multi-store-sync-for-woocommerce'); ?>
                             </label>
                             <label class="wc-mss-field-label">
                                 <input type="checkbox" name="email_low_stock_enabled" value="1"

@@ -317,16 +317,20 @@ class WC_Multi_Store_Health_Check {
      * @param int $failure_count Consecutive failure count
      */
     private function send_health_alert(string $store_url, array $result, int $failure_count): void {
+        // The keys the Email Notifications settings save. A store that is down is a
+        // store API problem, so the alert follows "API error alerts" (on by default).
         $email_settings = get_option('wc_multi_store_sync_email_settings', []);
-        $enabled = isset($email_settings['notifications_enabled']) && $email_settings['notifications_enabled'];
-
-        if (!$enabled) {
+        if (!is_array($email_settings) || empty($email_settings['enabled'])) {
+            return;
+        }
+        if (array_key_exists('api_error_enabled', $email_settings) && empty($email_settings['api_error_enabled'])) {
             return;
         }
 
-        $recipients = !empty($email_settings['recipients']) && trim((string) (is_array($email_settings['recipients']) ? implode('', $email_settings['recipients']) : $email_settings['recipients'])) !== ''
-            ? $email_settings['recipients']
-            : get_option('admin_email');
+        $recipients = trim(is_scalar($email_settings['recipient_email'] ?? null) ? (string) $email_settings['recipient_email'] : '');
+        if ($recipients === '') {
+            $recipients = (string) get_option('admin_email');
+        }
         $site_name = get_bloginfo('name');
 
         $subject = sprintf(
