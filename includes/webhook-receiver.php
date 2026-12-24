@@ -422,9 +422,11 @@ class WC_Multi_Store_Webhook_Receiver {
         if (!$this->claim_order($claim_key)) {
             $claim = get_option($claim_key, []);
             if (is_array($claim) && ($claim['state'] ?? '') === 'completed') {
+                $this->handle_order_edit($order_id, $order_status, $line_items, $store_url, $claim_key, $claim);
                 return $this->duplicate_order_response($order_id);
             }
             if (is_array($claim) && ($claim['state'] ?? '') === 'awaiting_approval') {
+                $this->refresh_waiting_deduction($order_id, $line_items, $store_url);
                 return $this->awaiting_approval_response($order_id, true);
             }
             $propagated = $this->process_propagation_job($order_key);
@@ -554,6 +556,7 @@ class WC_Multi_Store_Webhook_Receiver {
                 'store_url' => $store_url,
                 'dedup_key' => $dedup_key,
                 'deductions_uncertain' => $result['deductions_uncertain'],
+                'ordered' => self::quantities_by_sku($line_items),
             ], false)) {
                 WC_Multi_Store_Logger::write('Could not persist webhook stock propagation for order ' . $order_id, 'error');
                 return new WP_Error(
@@ -572,7 +575,7 @@ class WC_Multi_Store_Webhook_Receiver {
         // Mark the order as handled unless every line failed. A retry is only safe when nothing
         // was deducted; after a partial success it would deduct the successful lines again.
         if ($result['products_failed'] === 0 || !empty($result['deductions_uncertain'])) {
-            update_option($claim_key, ['state' => 'completed', 'deductions_uncertain' => !empty($result['deductions_uncertain']), 'deducted' => []], false);
+            update_option($claim_key, ['state' => 'completed', 'deductions_uncertain' => !empty($result['deductions_uncertain']), 'deducted' => [], 'ordered' => self::quantities_by_sku($line_items)], false);
             set_transient($dedup_key, 1, HOUR_IN_SECONDS);
         } else {
             // All failures occurred before a confirmed or possible stock write.
@@ -666,7 +669,8 @@ class WC_Multi_Store_Webhook_Receiver {
      */
     private function deducted_lines(string $order_key, array $receipt): ?array {
         if (isset($receipt['deducted']) && is_array($receipt['deducted'])) {
-            return array_values($receipt['deducted']);
+            // Edits approved later took more on top of the order's own deduction.
+            return array_merge(array_values($receipt['deducted']), array_values((array) ($receipt['added'] ?? [])));
         }
         if (!empty($receipt['rejected'])) {
             return [];
@@ -924,8 +928,21 @@ class WC_Multi_Store_Webhook_Receiver {
             $remaining[(int) $product_id] = ($remaining[(int) $product_id] ?? 0) - (int) $quantity;
         }
 
+        if ($lines === null) {
+            // One line per product, however many times the order took it.
+            $merged = [];
+            foreach ($taken as $line) {
+                if (isset($merged[$line['product_id']])) {
+                    $merged[$line['product_id']]['quantity'] += $line['quantity'];
+                } else {
+                    $merged[$line['product_id']] = $line;
+                }
+            }
+            $lines = array_values($merged);
+        }
+
         $capped = [];
-        foreach ($lines ?? $taken as $line) {
+        foreach ($lines as $line) {
             $product_id = (int) ($line['product_id'] ?? 0);
             $sku = (string) ($line['sku'] ?? '');
             if ($product_id <= 0 && $sku !== '') {
@@ -961,6 +978,168 @@ class WC_Multi_Store_Webhook_Receiver {
         }
         $receipt['returned'] = $returned;
         update_option($claim_key, $receipt, false);
+    }
+
+    /**
+     * Quantities an order asks for, by SKU
+     *
+     * @param array<mixed> $line_items
+     * @return array<string, int>
+     */
+    private static function quantities_by_sku(array $line_items): array {
+        $quantities = [];
+        foreach ($line_items as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $sku = sanitize_text_field(is_scalar($item['sku'] ?? null) ? (string) $item['sku'] : '');
+            $raw = $item['quantity'] ?? 0;
+            $quantity = is_numeric($raw) && $raw > 0 ? absint($raw) : 0;
+            if ($sku !== '' && $quantity > 0) {
+                $quantities[$sku] = ($quantities[$sku] ?? 0) + $quantity;
+            }
+        }
+        ksort($quantities);
+        return $quantities;
+    }
+
+    /**
+     * An order still waiting for its deduction was edited: the waiting deduction follows the edit
+     */
+    private function refresh_waiting_deduction(int $order_id, array $line_items, string $store_url): void {
+        $row = $this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT);
+        if ($row === null || $row['status'] !== WC_Multi_Store_Stock_Approvals::STATUS_PENDING || $line_items === []) {
+            return;
+        }
+        $lines = $this->order_lines($line_items);
+        if (self::quantities_by_sku($lines) !== self::quantities_by_sku((array) $row['lines'])) {
+            $this->approvals->set_lines($row['id'], $lines);
+        }
+    }
+
+    /**
+     * An order whose stock was taken was edited on the remote store: record the difference for approval
+     *
+     * Only quantities by SKU are compared. More of a product waits as a
+     * deduction, less of one as a return; edits never change stock without
+     * a person, whatever the deduction mode.
+     *
+     * @param array<string, mixed> $receipt The order's completed receipt
+     */
+    private function handle_order_edit(int $order_id, string $order_status, array $line_items, string $store_url, string $claim_key, array $receipt): void {
+        if (!empty($receipt['rejected']) || $line_items === []) {
+            return;
+        }
+        $current = self::quantities_by_sku($line_items);
+        if (!is_array($receipt['ordered'] ?? null)) {
+            // Orders from before edits were tracked: what arrives now is the starting point.
+            $receipt['ordered'] = $current;
+            update_option($claim_key, $receipt, false);
+            return;
+        }
+
+        $more = [];
+        $less = [];
+        foreach (array_keys($current + $receipt['ordered']) as $sku) {
+            $change = ($current[$sku] ?? 0) - (int) ($receipt['ordered'][$sku] ?? 0);
+            if ($change > 0) {
+                $more[] = ['sku' => (string) $sku, 'quantity' => $change];
+            } elseif ($change < 0) {
+                $less[] = ['sku' => (string) $sku, 'quantity' => -$change];
+            }
+        }
+        if ($more === [] && $less === []) {
+            return;
+        }
+
+        $edit = (int) ($receipt['edits'] ?? 0) + 1;
+        $note = sprintf(
+            /* translators: %d: number of the edit to the order. */
+            __('The order was edited on the remote store (edit %d).', 'multi-store-sync-for-woocommerce'),
+            $edit
+        );
+        foreach ([WC_Multi_Store_Stock_Approvals::ACTION_EDIT_DEDUCT => $more, WC_Multi_Store_Stock_Approvals::ACTION_EDIT_RESTOCK => $less] as $action => $items) {
+            if ($items === []) {
+                continue;
+            }
+            $id = $this->approvals->create($store_url, $order_id, $action, WC_Multi_Store_Stock_Approvals::STATUS_PENDING, $order_status, $this->order_lines($items), $note, $edit);
+            if ($id === false) {
+                // Leave the receipt as it was, so the next delivery finds the same difference.
+                WC_Multi_Store_Logger::write(sprintf('Could not save edit %d of order #%d from %s for approval', $edit, $order_id, $store_url), 'error');
+                return;
+            }
+            if ($id > 0) {
+                $this->announce_pending($store_url, $order_id, $action, $action === WC_Multi_Store_Stock_Approvals::ACTION_EDIT_DEDUCT
+                    ? __('The order was edited to take more stock; the difference is waiting for approval.', 'multi-store-sync-for-woocommerce')
+                    : __('The order was edited to take less stock; returning the difference is waiting for approval.', 'multi-store-sync-for-woocommerce'));
+            }
+        }
+
+        $receipt['ordered'] = $current;
+        $receipt['edits'] = $edit;
+        update_option($claim_key, $receipt, false);
+    }
+
+    /**
+     * Take the extra stock an edited order asks for
+     *
+     * @param array<string, mixed> $row An edit this request has moved to processing
+     */
+    private function apply_edit_deduction(array $row, int $approval_id, int $user_id): true|WP_Error {
+        $store_url = (string) $row['store_url'];
+        $order_id = (int) $row['remote_order_id'];
+        if ($this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK) !== null) {
+            $message = __('Not deducted: the order was cancelled or refunded after this edit.', 'multi-store-sync-for-woocommerce');
+            $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, WC_Multi_Store_Stock_Approvals::STATUS_REJECTED, $message, $user_id);
+            return new WP_Error('order_returned', $message);
+        }
+        try {
+            $result = $this->process_stock_deduction($order_id, (array) $row['lines'], $store_url);
+        } finally {
+            self::$is_processing_webhook = false;
+        }
+
+        $taken = [];
+        foreach ($result['deducted_products'] ?? [] as $deducted) {
+            $taken[(int) $deducted['product_id']] = $deducted;
+        }
+        if ($taken !== []) {
+            // Remember it, so a later return can give it back.
+            $claim_key = self::RECEIPT_PREFIX . md5($store_url . '|' . $order_id);
+            wp_cache_delete($claim_key, 'options');
+            $receipt = get_option($claim_key, []);
+            if (is_array($receipt)) {
+                foreach ($taken as $product_id => $deducted) {
+                    $receipt['added'][] = ['product_id' => $product_id, 'sku' => (string) $deducted['sku'], 'quantity' => (int) $deducted['quantity']];
+                }
+                update_option($claim_key, $receipt, false);
+            }
+            $job_suffix = md5('edit|' . $store_url . '|' . $order_id . '|' . $approval_id);
+            if (update_option(self::PROPAGATION_PREFIX . $job_suffix, [
+                'kind' => 'edit',
+                'products' => array_fill_keys(array_keys($taken), null),
+                'product_data' => $taken,
+                'order_id' => $order_id,
+                'store_url' => $store_url,
+                'dedup_key' => '',
+                'deductions_uncertain' => !empty($result['deductions_uncertain']),
+            ], false)) {
+                $this->process_propagation_job($job_suffix);
+            }
+        }
+
+        $message = sprintf(
+            /* translators: 1: products deducted, 2: products that failed. */
+            __('Deducted stock for %1$d product(s); %2$d failed.', 'multi-store-sync-for-woocommerce'),
+            count($taken),
+            (int) ($result['products_failed'] ?? 0)
+        );
+        if (!empty($result['errors'])) {
+            $message .= ' ' . implode('; ', (array) $result['errors']);
+        }
+        $status = $taken === [] ? WC_Multi_Store_Stock_Approvals::STATUS_FAILED : WC_Multi_Store_Stock_Approvals::STATUS_APPLIED;
+        $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, $status, $message, $user_id);
+        return $status === WC_Multi_Store_Stock_Approvals::STATUS_APPLIED ? true : new WP_Error('deduction_failed', $message);
     }
 
     /**
@@ -1127,8 +1306,11 @@ class WC_Multi_Store_Webhook_Receiver {
         $store_url = (string) $row['store_url'];
         $order_id = (int) $row['remote_order_id'];
 
-        if ($row['action'] === WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK) {
+        if (in_array($row['action'], WC_Multi_Store_Stock_Approvals::RETURN_ACTIONS, true)) {
             return $this->apply_return($row, $approval_id, $user_id);
+        }
+        if ($row['action'] === WC_Multi_Store_Stock_Approvals::ACTION_EDIT_DEDUCT) {
+            return $this->apply_edit_deduction($row, $approval_id, $user_id);
         }
 
         $order_key = md5($store_url . '|' . $order_id);
@@ -1173,7 +1355,7 @@ class WC_Multi_Store_Webhook_Receiver {
             return new WP_Error($code, $message);
         };
 
-        if ($refund_id > 0 && $lines === []) {
+        if ($row['action'] === WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK && $refund_id > 0 && $lines === []) {
             // The refund could not be read when it arrived.
             $items = ($this->refund_reader)($store_url, $order_id, $refund_id);
             if (is_wp_error($items)) {
@@ -1606,10 +1788,15 @@ class WC_Multi_Store_Webhook_Receiver {
                     'deductions_uncertain' => $job['deductions_uncertain'],
                     'deducted' => self::lines_from_job($job),
                 ];
+                if (is_array($job['ordered'] ?? null)) {
+                    $receipt['ordered'] = $job['ordered'];
+                }
                 // A return approved while the stores were still being updated.
                 $current = get_option($claim_key, []);
-                if (is_array($current) && !empty($current['returned'])) {
-                    $receipt['returned'] = $current['returned'];
+                foreach (['returned', 'added', 'edits'] as $kept) {
+                    if (is_array($current) && !empty($current[$kept])) {
+                        $receipt[$kept] = $current[$kept];
+                    }
                 }
                 if (!update_option($claim_key, $receipt, false) && get_option($claim_key) !== $receipt) {
                     return false;

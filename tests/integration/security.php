@@ -196,6 +196,30 @@ $deliver(604, 'http://target', 'cancelled');
 $dropped = $approvals->find_for_order('http://target', 604, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT);
 mss_security_check(($dropped['status'] ?? '') === 'rejected' && $stock() === $before - 3, 'Cancelling a waiting order did not drop its deduction');
 
+// An order edited after its stock was taken waits for the difference.
+$use_modes('auto');
+$deliver_items = static function (int $order_id, int $quantity) {
+    $body = wp_json_encode(['id' => $order_id, 'status' => 'processing', 'line_items' => [['sku' => 'MSS-SECURITY-STOCK', 'quantity' => $quantity]]]);
+    $request = new WP_REST_Request('POST', '/wc-multi-store-sync/v1/webhook/order');
+    $request->set_header('content-type', 'application/json');
+    $request->set_header('x-wc-webhook-signature', base64_encode(hash_hmac('sha256', $body, 'disposable-integration-secret', true)));
+    $request->set_query_params(['store_url' => 'http://target']);
+    $request->set_body($body);
+    return rest_do_request($request);
+};
+$edited_from = $stock();
+$deliver_items(606, 2);
+$deliver_items(606, 5);
+mss_security_check($stock() === $edited_from - 2, 'An edit changed stock before approval');
+$more = $approvals->find_for_order('http://target', 606, WC_Multi_Store_Stock_Approvals::ACTION_EDIT_DEDUCT, 1);
+mss_security_check(($more['lines'][0]['quantity'] ?? 0) === 3, 'The edit did not record the difference');
+mss_security_check($receiver->approve($more['id'], 1) === true && $stock() === $edited_from - 5, 'Approving the edit did not take the difference');
+$deliver_items(606, 5);
+mss_security_check($approvals->find_for_order('http://target', 606, WC_Multi_Store_Stock_Approvals::ACTION_EDIT_DEDUCT, 2) === null, 'An unchanged delivery recorded an edit');
+$deliver(606, 'http://target', 'cancelled');
+$return_row = $approvals->find_for_order('http://target', 606, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK);
+mss_security_check($receiver->approve($return_row['id'], 1) === true && $stock() === $edited_from, 'The return did not give back the edited quantity');
+
 // An order the webhook never delivered, found by the order import.
 $use_modes('auto');
 mss_security_check($receiver->reconcile_order('http://target/', 605, 'processing', [['sku' => 'MSS-SECURITY-STOCK', 'quantity' => 1]]) === 'deduct', 'A missed order was not recorded');
@@ -203,4 +227,4 @@ mss_security_check($stock() === $before - 3, 'A missed order changed stock befor
 $late = $deliver(605, 'http://target');
 mss_security_check(!empty($late->get_data()['duplicate']) && $stock() === $before - 3, 'A late webhook deducted a reconciled order');
 $use_modes('auto');
-WP_CLI::success('webhook: stock approvals, returns and partial refunds apply each order once');
+WP_CLI::success('webhook: stock approvals, returns, partial refunds and order edits apply each order once');

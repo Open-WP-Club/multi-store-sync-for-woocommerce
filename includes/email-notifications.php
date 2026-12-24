@@ -700,7 +700,7 @@ class WC_Multi_Store_Email_Notifications {
             . 'style="border-collapse:collapse;margin:0 0 24px;border-radius:6px;overflow:hidden;border:1px solid #dcdcde;">'
             . $this->data_row(__('Waiting for approval', 'multi-store-sync-for-woocommerce'), esc_html((string) $data['waiting']), '#9a5001')
             . $this->data_row(__('Latest order', 'multi-store-sync-for-woocommerce'), esc_html('#' . $data['order_id'] . ' · ' . $data['store_url']))
-            . $this->data_row(__('Change', 'multi-store-sync-for-woocommerce'), esc_html($data['action'] === WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK
+            . $this->data_row(__('Change', 'multi-store-sync-for-woocommerce'), esc_html(in_array($data['action'], WC_Multi_Store_Stock_Approvals::RETURN_ACTIONS, true)
                 ? __('Return stock', 'multi-store-sync-for-woocommerce')
                 : __('Deduct stock', 'multi-store-sync-for-woocommerce')))
             . $this->data_row(__('Detected at', 'multi-store-sync-for-woocommerce'), esc_html($data['timestamp']))

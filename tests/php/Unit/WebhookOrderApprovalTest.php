@@ -279,10 +279,10 @@ class WebhookOrderApprovalTest extends WC_Multi_Store_TestCase
         return $this->receiver->approve($this->onlyRow($action)['id']);
     }
 
-    private function deductAutomatically(array $items): void
+    private function deductAutomatically(array $items, int $id = 500): void
     {
         $this->useModes('auto', 'manual');
-        $this->deliver($items);
+        $this->deliver($items, 'processing', $id);
     }
 
     // ── modes ──────────────────────────────────────────────────────────────
@@ -361,7 +361,7 @@ class WebhookOrderApprovalTest extends WC_Multi_Store_TestCase
         $this->assertContains(['wc_mss_stock_approval_pending', self::STORE, 500, 'deduct'], $announced, 'listeners such as the email hear about it');
     }
 
-    public function test_redelivering_a_waiting_order_adds_no_second_approval(): void
+    public function test_redelivering_a_waiting_order_adds_no_second_approval_but_follows_its_edits(): void
     {
         $this->useModes('manual', 'manual');
         $this->addProduct(10, 'A', 20);
@@ -371,7 +371,11 @@ class WebhookOrderApprovalTest extends WC_Multi_Store_TestCase
 
         $this->assertTrue($response->get_data()['duplicate']);
         $this->assertCount(1, $this->approvals->rows);
-        $this->assertSame(3, $this->onlyRow('deduct')['lines'][0]['quantity']);
+        $this->assertSame(9, $this->onlyRow('deduct')['lines'][0]['quantity'], 'nothing was taken yet, so the waiting deduction takes the edited quantity');
+
+        $this->assertTrue($this->approveOnly('deduct'));
+        $this->assertSame(11, $this->stock[10]);
+        $this->assertSame(['A' => 9], $this->receipt()['ordered']);
     }
 
     public function test_a_failed_save_frees_the_order_for_a_retry(): void
@@ -571,7 +575,7 @@ class WebhookOrderApprovalTest extends WC_Multi_Store_TestCase
 
         $this->assertTrue($this->receiver->reject($row['id']));
         $this->assertSame(17, $this->stock[10]);
-        $this->assertSame(['state' => 'completed', 'deductions_uncertain' => false, 'deducted' => [['product_id' => 10, 'sku' => 'A', 'quantity' => 3]]], $this->receipt(), 'rejecting a return leaves the order receipt alone');
+        $this->assertSame(['state' => 'completed', 'deductions_uncertain' => false, 'deducted' => [['product_id' => 10, 'sku' => 'A', 'quantity' => 3]], 'ordered' => ['A' => 3]], $this->receipt(), 'rejecting a return leaves the order receipt alone');
     }
 
     public function test_an_order_handled_before_this_feature_always_needs_a_person(): void
@@ -878,6 +882,189 @@ class WebhookOrderApprovalTest extends WC_Multi_Store_TestCase
 
         $this->assertSame(20, $this->stock[10]);
         $this->assertStringContainsString('Nothing to return', $this->approvals->find($refund['id'])['message']);
+    }
+
+    // ── edited orders ──────────────────────────────────────────────────────
+
+    private function edits(): array
+    {
+        return array_values(array_filter($this->approvals->rows, fn($r) => str_starts_with($r['action'], 'edit_')));
+    }
+
+    public function test_an_order_edited_to_take_more_waits_for_the_difference(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+        $announced = [];
+        Functions\when('do_action')->alias(function (string $hook, ...$args) use (&$announced) {
+            $announced[] = [$hook, ...$args];
+        });
+
+        $response = $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+
+        $this->assertTrue($response->get_data()['duplicate']);
+        $this->assertSame(17, $this->stock[10], 'nothing changes before approval, even in automatic mode');
+        [$edit] = $this->edits();
+        $this->assertSame('edit_deduct', $edit['action']);
+        $this->assertSame(1, $edit['refund_id'], 'the first edit of the order');
+        $this->assertSame([['product_id' => 10, 'sku' => 'A', 'quantity' => 2, 'name' => '']], $edit['lines']);
+        $this->assertStringContainsString('edited on the remote store (edit 1)', $edit['note']);
+        $this->assertContains(['wc_mss_stock_approval_pending', self::STORE, 500, 'edit_deduct'], $announced);
+        $this->assertSame(['A' => 5], $this->receipt()['ordered']);
+
+        $this->queued = [];
+        $this->assertTrue($this->receiver->approve($edit['id']));
+        $this->assertSame(15, $this->stock[10]);
+        $this->assertSame([[10, null]], $this->queued, 'the new stock goes to every store');
+        $this->assertSame([['product_id' => 10, 'sku' => 'A', 'quantity' => 2]], $this->receipt()['added']);
+        $this->assertSame([], array_filter(array_keys($this->options), fn($k) => str_starts_with($k, 'wc_mss_wh_stock_pending_')));
+    }
+
+    public function test_an_order_edited_to_take_less_waits_to_return_the_difference(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->addProduct(11, 'B', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3], ['sku' => 'B', 'quantity' => 1]]);
+
+        // A down by one, B removed, C added.
+        $this->addProduct(12, 'C', 20);
+        $this->deliver([['sku' => 'A', 'quantity' => 2], ['sku' => 'C', 'quantity' => 4]]);
+
+        $byAction = array_column($this->edits(), null, 'action');
+        $this->assertSame([['product_id' => 12, 'sku' => 'C', 'quantity' => 4, 'name' => '']], $byAction['edit_deduct']['lines']);
+        $this->assertSame(
+            [['product_id' => 10, 'sku' => 'A', 'quantity' => 1, 'name' => ''], ['product_id' => 11, 'sku' => 'B', 'quantity' => 1, 'name' => '']],
+            $byAction['edit_restock']['lines']
+        );
+
+        $this->assertTrue($this->receiver->approve($byAction['edit_restock']['id']));
+        $this->assertSame([18, 20], [$this->stock[10], $this->stock[11]]);
+        $this->assertTrue($this->receiver->approve($byAction['edit_deduct']['id']));
+        $this->assertSame(16, $this->stock[12]);
+    }
+
+    public function test_an_unchanged_or_reordered_delivery_records_no_edit(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->addProduct(11, 'B', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3], ['sku' => 'B', 'quantity' => 1]]);
+
+        $this->deliver([['sku' => 'B', 'quantity' => 1], ['sku' => 'A', 'quantity' => 1], ['sku' => 'A', 'quantity' => 2]], 'completed');
+
+        $this->assertSame([], $this->edits());
+    }
+
+    public function test_each_edit_is_compared_with_the_one_before(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 4]]);
+
+        $edits = $this->edits();
+        $this->assertSame([['edit_deduct', 1, 2], ['edit_restock', 2, 1]], array_map(fn($r) => [$r['action'], $r['refund_id'], $r['lines'][0]['quantity']], $edits));
+        $this->assertSame(2, $this->receipt()['edits']);
+    }
+
+    public function test_a_return_after_an_approved_edit_gives_back_the_extra_too(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+        $this->assertTrue($this->receiver->approve($this->edits()[0]['id']));
+        $this->assertSame(15, $this->stock[10]);
+
+        $this->deliver([['sku' => 'A', 'quantity' => 5]], 'cancelled');
+        $return = $this->onlyRow('restock');
+
+        $this->assertSame([['product_id' => 10, 'sku' => 'A', 'quantity' => 5]], $return['lines']);
+        $this->assertTrue($this->receiver->approve($return['id']));
+        $this->assertSame(20, $this->stock[10]);
+    }
+
+    public function test_an_edit_that_took_less_never_returns_more_than_was_taken(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 1]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 1]], 'cancelled');
+
+        $this->assertTrue($this->approveOnly('restock'));
+        $this->assertTrue($this->approveOnly('edit_restock'));
+
+        $this->assertSame(20, $this->stock[10]);
+        $this->assertStringContainsString('Nothing to return', $this->onlyRow('edit_restock')['message']);
+    }
+
+    public function test_an_edit_waiting_when_the_order_is_cancelled_is_not_deducted(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 5]], 'cancelled');
+
+        $result = $this->approveOnly('edit_deduct');
+
+        $this->assertSame('order_returned', $result->get_error_code());
+        $this->assertSame('rejected', $this->onlyRow('edit_deduct')['status']);
+        $this->assertSame(17, $this->stock[10]);
+    }
+
+    public function test_an_edit_that_cannot_be_deducted_fails_and_can_be_tried_again(): void
+    {
+        $this->addProduct(10, 'A', 4);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 6]]);
+
+        $this->assertInstanceOf(WP_Error::class, $this->approveOnly('edit_deduct'));
+        $this->assertSame('failed', $this->onlyRow('edit_deduct')['status']);
+        $this->assertStringContainsString('Insufficient stock', $this->onlyRow('edit_deduct')['message']);
+
+        $this->stock[10] = 10;
+        $this->assertTrue($this->approveOnly('edit_deduct'));
+        $this->assertSame(7, $this->stock[10]);
+    }
+
+    public function test_rejecting_an_edit_keeps_the_stock(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]]);
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+
+        $this->assertTrue($this->receiver->reject($this->edits()[0]['id']));
+
+        $this->assertSame(17, $this->stock[10]);
+        $this->assertArrayNotHasKey('added', $this->receipt());
+    }
+
+    public function test_orders_from_before_edits_were_tracked_start_from_the_next_delivery(): void
+    {
+        $this->addProduct(10, 'A', 20);
+        $this->options['wc_mss_wh_order_' . md5(self::STORE . '|500')] = ['state' => 'completed', 'deducted' => [['product_id' => 10, 'sku' => 'A', 'quantity' => 3]]];
+
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+        $this->assertSame([], $this->edits(), 'what was ordered before is unknown');
+        $this->assertSame(['A' => 5], $this->receipt()['ordered']);
+
+        $this->deliver([['sku' => 'A', 'quantity' => 6]]);
+        $this->assertSame(1, $this->edits()[0]['lines'][0]['quantity']);
+    }
+
+    public function test_edits_are_ignored_for_rejected_and_failed_to_save_orders(): void
+    {
+        $this->useModes('manual', 'manual');
+        $this->addProduct(10, 'A', 20);
+        $this->deliver([['sku' => 'A', 'quantity' => 3]]);
+        $this->receiver->reject($this->onlyRow('deduct')['id']);
+        $this->deliver([['sku' => 'A', 'quantity' => 5]]);
+        $this->assertSame([], $this->edits(), 'a rejected order took nothing');
+
+        $this->deductAutomatically([['sku' => 'A', 'quantity' => 3]], 501);
+        $this->approvals->failCreate = true;
+        $this->deliver([['sku' => 'A', 'quantity' => 5]], 'processing', 501);
+        $this->assertSame(['A' => 3], $this->receipt(501)['ordered'], 'the difference is found again on the next delivery');
     }
 
     // ── orders found by the order import ───────────────────────────────────

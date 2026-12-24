@@ -111,7 +111,8 @@ $actionable = static fn(array $row): bool => in_array($row['status'], [WC_Multi_
             <?php
             wp_nonce_field('bulk-wc-mss-stock-approvals');
             $render_row = static function (array $row) use ($status_labels, $actionable): void {
-                $is_return = $row['action'] === WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK;
+                $is_return = in_array($row['action'], WC_Multi_Store_Stock_Approvals::RETURN_ACTIONS, true);
+                $is_edit = in_array($row['action'], [WC_Multi_Store_Stock_Approvals::ACTION_EDIT_DEDUCT, WC_Multi_Store_Stock_Approvals::ACTION_EDIT_RESTOCK], true);
                 ?>
                 <td><small><?php echo esc_html(get_date_from_gmt((string) $row['created_at'], 'Y-m-d H:i')); ?></small></td>
                 <td><span title="<?php echo esc_attr($row['store_url']); ?>"><?php echo esc_html((string) (wp_parse_url($row['store_url'], PHP_URL_HOST) ?: $row['store_url'])); ?></span></td>
@@ -121,7 +122,9 @@ $actionable = static fn(array $row): bool => in_array($row['status'], [WC_Multi_
                     echo $is_return
                         ? esc_html__('Return to stock (+)', 'multi-store-sync-for-woocommerce')
                         : esc_html__('Deduct from stock (−)', 'multi-store-sync-for-woocommerce');
-                    if (!empty($row['refund_id'])) {
+                    if ($is_edit) {
+                        echo '<br><small>' . esc_html__('Order edited', 'multi-store-sync-for-woocommerce') . '</small>';
+                    } elseif (!empty($row['refund_id'])) {
                         /* translators: %d: refund ID on the remote store. */
                         echo '<br><small>' . esc_html(sprintf(__('Partial refund #%d', 'multi-store-sync-for-woocommerce'), (int) $row['refund_id'])) . '</small>';
                     }

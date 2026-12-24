@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.1.0
+
+- Follow orders edited on a remote store after their stock was taken. More of a product, or a product added, waits for approval as a deduction of the difference. Less of one, or a product removed, waits as a return of the difference. Edits never change stock without approval, even when new orders deduct automatically. Returns still never give back more than the order took, edits included. An edit to an order whose deduction is still waiting updates the waiting deduction. Orders handled before this version are compared from their next delivery on.
+
 ## 6.0.0
 
 **Breaking:** stock changes from orders on remote stores now wait for approval by default. After updating, a new order on a remote store does not deduct the main store's stock until you approve it under **Multi-Store Sync → Stock Approvals**. To keep deducting automatically, set **Settings → Order-Based Stock Sync → New Orders** to "Deduct stock automatically".

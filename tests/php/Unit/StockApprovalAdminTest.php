@@ -311,6 +311,20 @@ class StockApprovalAdminTest extends WC_Multi_Store_TestCase
         $this->assertStringNotContainsString('Partial refund', $this->capture(fn() => $render($this->row(['action' => 'restock', 'refund_id' => 0]))));
     }
 
+    public function test_order_edits_are_named_in_the_change(): void
+    {
+        [, $render] = $this->renderPage([$this->row()]);
+
+        $more = $this->capture(fn() => $render($this->row(['action' => 'edit_deduct', 'refund_id' => 1])));
+        $less = $this->capture(fn() => $render($this->row(['action' => 'edit_restock', 'refund_id' => 2])));
+
+        $this->assertStringContainsString('Deduct from stock (−)', $more);
+        $this->assertStringContainsString('Order edited', $more);
+        $this->assertStringNotContainsString('Partial refund', $more);
+        $this->assertStringContainsString('Return to stock (+)', $less);
+        $this->assertStringContainsString('Order edited', $less);
+    }
+
     public function test_page_warns_about_stores_whose_order_webhook_is_broken(): void
     {
         $this->options['wc_multi_store_sync_stores'] = [

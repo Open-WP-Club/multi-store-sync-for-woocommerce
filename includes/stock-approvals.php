@@ -23,6 +23,12 @@ class WC_Multi_Store_Stock_Approvals {
 
     public const string ACTION_DEDUCT = 'deduct';
     public const string ACTION_RESTOCK = 'restock';
+    /** An order edited after its stock was taken: more of a product, or a product added. */
+    public const string ACTION_EDIT_DEDUCT = 'edit_deduct';
+    /** An order edited after its stock was taken: less of a product, or a product removed. */
+    public const string ACTION_EDIT_RESTOCK = 'edit_restock';
+
+    public const array RETURN_ACTIONS = [self::ACTION_RESTOCK, self::ACTION_EDIT_RESTOCK];
 
     public const string STATUS_PENDING = 'pending';
     public const string STATUS_PROCESSING = 'processing';
@@ -86,7 +92,8 @@ class WC_Multi_Store_Stock_Approvals {
      * Record a stock change for an order
      *
      * @param list<array{product_id: int, sku: string, quantity: int, name?: string}> $lines
-     * @param int $refund_id The remote refund a partial return comes from; 0 for a whole order
+     * @param int $refund_id The remote refund a partial return comes from, or the number of the
+     *                       edit an order edit comes from; 0 for a whole order
      * @return int The new row ID, 0 when the order already has this kind of change, false on a database error
      */
     public function create(string $store_url, int $remote_order_id, string $action, string $status, string $order_status, array $lines, string $note = '', int $refund_id = 0): int|false {
