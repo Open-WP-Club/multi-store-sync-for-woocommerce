@@ -1,0 +1,95 @@
+#!/bin/sh
+# Show a passed `composer check` on GitHub. Started in the background by
+# pre-push with: <remote url> <check log> <duration seconds> <pushed refs>.
+# Waits for each pushed commit to reach GitHub, sets a "local-checks" commit
+# status on it and keeps one comment on the branch's open pull request up to
+# date. Its own output goes to .git/mss-local-check-report.log.
+
+remote_url="$1"
+log="$2"
+duration="$3"
+refs="$4"
+marker='<!-- local-checks -->'
+
+repo=$(gh repo view "$remote_url" --json nameWithOwner -q .nameWithOwner) || exit 0
+[ -n "$repo" ] || exit 0
+
+# Read the figures from the check output (colours removed).
+esc=$(printf '\033')
+plain=$(sed "s/${esc}\[[0-9;]*m//g" "$log")
+lint_files=$(printf '%s\n' "$plain" | sed -n 's/^Checked \([0-9][0-9]*\) files.*/\1/p' | tail -1)
+php_tests=$(printf '%s\n' "$plain" | sed -n 's/^Tests: \([0-9][0-9]*\).*/\1/p' | tail -1)
+php_assertions=$(printf '%s\n' "$plain" | sed -n 's/^Tests: .*Assertions: \([0-9][0-9]*\).*/\1/p' | tail -1)
+php_deprecations=$(printf '%s\n' "$plain" | sed -n 's/^Tests: .*Deprecations: \([0-9][0-9]*\).*/\1/p' | tail -1)
+js_tests=$(printf '%s\n' "$plain" | sed -n 's/^ℹ pass \([0-9][0-9]*\).*/\1/p' | tail -1)
+php_version=$(php -r 'echo PHP_VERSION;' 2>/dev/null)
+node_version=$(node -v 2>/dev/null)
+minutes=$((duration / 60))
+seconds=$((duration % 60))
+checked_at=$(date -u '+%Y-%m-%d %H:%M UTC')
+
+php_line="${php_tests:-?} tests, ${php_assertions:-?} assertions"
+[ -n "$php_deprecations" ] && php_line="$php_line, $php_deprecations deprecations"
+description="Passed locally: ${php_tests:-?} PHP tests, ${js_tests:-?} JS tests, PHPStan, PHPCS (PHP ${php_version:-?})"
+
+# Wait for the push to land; give up after about three minutes.
+wait_for_commit() {
+    tries=0
+    while [ $tries -lt 60 ]; do
+        gh api "repos/$repo/commits/$1" --silent 2>/dev/null && return 0
+        tries=$((tries + 1))
+        sleep 3
+    done
+    return 1
+}
+
+printf '%s\n' "$refs" | while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_sha" ] || continue
+    # A deleted ref has nothing to report on.
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+    sha=$(git rev-parse "$local_sha^{commit}" 2>/dev/null) || continue
+
+    if ! wait_for_commit "$sha"; then
+        echo "Commit $sha did not appear on $repo; nothing reported"
+        continue
+    fi
+
+    gh api -X POST "repos/$repo/statuses/$sha" \
+        -f state=success -f context=local-checks -f description="$description" --silent \
+        && echo "Set local-checks status on $sha"
+
+    case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+    branch=${remote_ref#refs/heads/}
+    pr=$(gh pr list --repo "$repo" --head "$branch" --state open --json number -q '.[0].number')
+    [ -n "$pr" ] || continue
+
+    body_file=$(mktemp)
+    cat > "$body_file" <<EOF
+$marker
+### ✅ Local checks passed
+
+| Check | Result |
+|---|---|
+| Commit | \`$(git rev-parse --short "$sha")\` $(git log -1 --format=%s "$sha") |
+| PHP syntax | ${lint_files:-?} files, no errors |
+| PHPStan | no errors |
+| PHPCS | no issues |
+| PHPUnit | $php_line |
+| JavaScript | ${js_tests:-?} tests passed |
+| Environment | PHP ${php_version:-?}, Node ${node_version:-?} |
+| Duration | ${minutes}m ${seconds}s |
+| Checked | $checked_at |
+
+_Run by the pre-push hook (\`composer check\`) before this push. CI repeats the checks on a clean machine._
+EOF
+
+    comment_id=$(gh api --paginate "repos/$repo/issues/$pr/comments" \
+        -q ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -1)
+    if [ -n "$comment_id" ] && gh api -X PATCH "repos/$repo/issues/comments/$comment_id" -F body=@"$body_file" --silent; then
+        echo "Updated comment $comment_id on PR #$pr"
+    else
+        gh api -X POST "repos/$repo/issues/$pr/comments" -F body=@"$body_file" --silent \
+            && echo "Commented on PR #$pr"
+    fi
+    rm -f "$body_file"
+done

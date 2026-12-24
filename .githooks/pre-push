@@ -3,5 +3,34 @@
 # PHPCS, PHPStan or test run is caught here and not after a release.
 # Enabled by `composer install` (core.hooksPath = .githooks).
 # Skip once with: git push --no-verify
+#
+# When the checks pass and the GitHub CLI (gh) is signed in, the result is
+# also shown on GitHub once the push lands: a "local-checks" status on each
+# pushed commit and one comment on the branch's open pull request, updated
+# on every push. Turn that off with MSS_LOCAL_CHECK_REPORT=0.
+
+remote_url="$2"
+hook_dir=$(cd "$(dirname "$0")" && pwd)
+log=$(git rev-parse --git-path mss-local-check.log)
+status_file=$(git rev-parse --git-path mss-local-check.status)
+refs=$(cat)
+
 echo "pre-push: running composer check (skip with --no-verify)"
-exec composer check
+start=$(date +%s)
+{ composer check 2>&1; echo $? > "$status_file"; } | tee "$log"
+status=$(cat "$status_file")
+duration=$(( $(date +%s) - start ))
+
+if [ "$status" != "0" ]; then
+    echo "pre-push: checks failed, push stopped (full output: $log)"
+    exit "$status"
+fi
+
+if [ "${MSS_LOCAL_CHECK_REPORT:-1}" != "0" ] && command -v gh >/dev/null 2>&1; then
+    # The pushed commits reach GitHub only after this hook returns, so the
+    # report waits for them in the background and the push is not held up.
+    report_log=$(git rev-parse --git-path mss-local-check-report.log)
+    nohup sh "$hook_dir/report-local-check" "$remote_url" "$log" "$duration" "$refs" >"$report_log" 2>&1 </dev/null &
+    echo "pre-push: checks passed; the result will appear on GitHub after the push"
+fi
+exit 0

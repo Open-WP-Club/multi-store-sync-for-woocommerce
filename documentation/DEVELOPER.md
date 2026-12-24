@@ -702,6 +702,8 @@ composer check
 
 `composer install` sets `core.hooksPath` to `.githooks`, whose `pre-push` hook runs `composer check` before every push. Skip it once with `git push --no-verify`.
 
+When the checks pass and the GitHub CLI (`gh`) is signed in, the hook also shows the result on GitHub once the push lands: a `local-checks` status on each pushed commit, and one comment on the branch's open pull request with the test counts, PHP and Node versions and duration, updated on every push. Set `MSS_LOCAL_CHECK_REPORT=0` to turn that off. The reporter's own output is in `.git/mss-local-check-report.log`.
+
 A release tag builds the ZIP only after the PHP Tests (with the Docker integration tests) and Plugin Check workflows pass on the tagged commit.
 
 See `tests/php/bootstrap.php` for the WordPress/WooCommerce function stubs available to tests, and `phpunit.xml.dist` for suite configuration.
