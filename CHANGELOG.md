@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## 5.8.1
+
+- Fix Primary Site Wins failing to close conflicts for products whose description has line breaks, shortcodes or ampersands. WooCommerce returns descriptions with added paragraph markup and encoded entities, so the check after the sync now compares the text instead of the exact markup. The write itself had succeeded; a resync of the affected products now passes.
+- Make one API call fewer for every product update while conflict detection is on, by reusing the remote product the sync has just looked up.
+- Show the plugin's tab in WooCommerce Settings on the same grey background as the other tabs instead of white.
+- Show a passed local `composer check` on GitHub: a `local-checks` commit status and a pull request comment with the results.
+
 ## 5.8.0
 
 - Add a **Reset & test** button per store in the Store API Status panel. It closes the circuit breaker, clears the store's alerts and tests reading and writing at once. After a reset, the monitor judges the store only by calls made since then.

@@ -15,7 +15,7 @@
     padding: 0 30px 40px;
 }
 
-.wrap.woocommerce:has(.wc-mss-settings-content) #mainform,
+/* #mainform keeps WooCommerce's grey settings background, like the other tabs. */
 .wc-mss-settings-content {
     background: transparent;
     box-shadow: none;
