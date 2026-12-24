@@ -236,6 +236,20 @@ class WC_Multi_Store_Health_Check {
                 is_wp_error($write) ? $write->get_error_message() : ''
             );
 
+            // Check 6: the store still sends its orders here. Reported, but it does not make
+            // the API unhealthy: products keep syncing while the webhook is broken.
+            $order_webhook = null;
+            if (!empty(WC_Multi_Store_Settings::get_webhook_settings()['enabled'])) {
+                $order_webhook = WC_Multi_Store_Order_Webhook_Check::check($api, $store_url);
+                $result['checks']['order_webhook'] = [
+                    'status' => $order_webhook['status'] === 'pass' ? 'pass' : 'warning',
+                    'message' => $order_webhook['message'],
+                ];
+                if ($order_webhook['status'] === 'fail') {
+                    WC_Multi_Store_API_Monitor::alert($store_url, 'order_webhook', $order_webhook['message']);
+                }
+            }
+
             // Overall health determination
             $has_failures = false;
             foreach ($result['checks'] as $check) {
@@ -250,6 +264,9 @@ class WC_Multi_Store_Health_Check {
                 ? 'One or more checks failed'
                 /* translators: %s: response time in milliseconds. */
                 : sprintf(__('WooCommerce API system status check passed (%sms). WordPress Application Password was not checked.', 'multi-store-sync-for-woocommerce'), $response_time);
+            if ($order_webhook !== null && $order_webhook['status'] !== 'pass') {
+                $result['message'] .= ' ' . $order_webhook['message'];
+            }
 
         } catch (Exception $e) {
             $result['message'] = $e->getMessage();

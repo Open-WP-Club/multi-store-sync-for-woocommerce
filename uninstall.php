@@ -79,6 +79,7 @@ $tables = [
     $wpdb->prefix . 'wc_mss_remote_order_items',
     $wpdb->prefix . 'wc_multi_store_weekly_verifications',
     $wpdb->prefix . 'wc_mss_webhook_logs',
+    $wpdb->prefix . 'wc_mss_stock_approvals',
     $wpdb->prefix . 'wc_mss_dead_letter_queue',
     $wpdb->prefix . 'wc_mss_conflict_hashes',
     $wpdb->prefix . 'wc_mss_conflict_log',

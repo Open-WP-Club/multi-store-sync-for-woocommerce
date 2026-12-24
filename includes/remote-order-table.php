@@ -28,7 +28,7 @@ class WC_Multi_Store_Remote_Order_Table {
      *
      * @var string
      */
-    private const string ORDERS_TABLE = 'wc_mss_remote_orders';
+    public const string ORDERS_TABLE = 'wc_mss_remote_orders';
 
     /**
      * Order items table name (without prefix)

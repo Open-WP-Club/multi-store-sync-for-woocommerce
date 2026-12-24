@@ -74,6 +74,7 @@ switch ($stage) {
             'enabled' => true,
             'webhook_secret' => 'disposable-concurrency-secret',
             'trigger_statuses' => ['processing', 'completed'],
+            'deduction_mode' => 'auto',
             'allow_negative_stock' => false,
         ]);
         WP_CLI::success('concurrency setup: ' . $mode);

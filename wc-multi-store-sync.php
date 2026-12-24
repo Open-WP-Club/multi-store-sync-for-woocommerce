@@ -4,7 +4,7 @@
  * Plugin Name: WooCommerce Multi-Store Sync
  * Plugin URI: https://openwpclub.com/plugins/multi-store-sync-for-woocommerce/
  * Description: Professional multi-store product synchronization for WooCommerce - standalone implementation with advanced features
- * Version: 5.8.1
+ * Version: 6.0.0
  * Author: Gabriel Kanev - OpenWPClub
  * Author URI: https://gkanev.com
  * License: GPLv3 or later
@@ -27,7 +27,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('WC_MSS_VERSION', '5.8.1');
+define('WC_MSS_VERSION', '6.0.0');
 define('WC_MSS_PLUGIN_FILE', __FILE__);
 define('WC_MSS_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('WC_MSS_PLUGIN_URL', plugin_dir_url(__FILE__));
@@ -45,7 +45,7 @@ add_action('before_woocommerce_init', function() {
  */
 class WC_Multi_Store_Sync {
 
-    private const DB_VERSION = '1.11';
+    private const DB_VERSION = '1.12';
 
     /**
      * Single instance of the class
@@ -88,6 +88,11 @@ class WC_Multi_Store_Sync {
      * @var WC_Multi_Store_Queue_Manager
      */
     public WC_Multi_Store_Queue_Manager $queue_manager;
+
+    /**
+     * Webhook receiver, which also applies approved stock changes
+     */
+    public ?WC_Multi_Store_Webhook_Receiver $webhook_receiver = null;
 
     /**
      * Get single instance
@@ -212,7 +217,7 @@ class WC_Multi_Store_Sync {
         $this->hooks         = new WC_Multi_Store_Hooks();
 
         new WC_Multi_Store_Action_Scheduler_Manager();
-        new WC_Multi_Store_Webhook_Receiver();
+        $this->webhook_receiver = new WC_Multi_Store_Webhook_Receiver();
         new WC_Multi_Store_Health_Check();
         new WC_Multi_Store_API_Monitor();
     }
@@ -240,6 +245,7 @@ class WC_Multi_Store_Sync {
         if (is_admin() || wp_doing_ajax() || wp_doing_cron() || (defined('WP_CLI') && WP_CLI)) {
             new WC_Multi_Store_Orphan_Cleanup();
             new WC_Multi_Store_Remote_Order_Sync();
+            new WC_Multi_Store_Order_Reconciler();
         }
     }
 
@@ -329,6 +335,7 @@ class WC_Multi_Store_Sync {
                 WC_Multi_Store_Webhook_Logger::class,
                 WC_Multi_Store_Dead_Letter_Queue::class,
                 WC_Multi_Store_Conflict_Detector::class,
+                WC_Multi_Store_Stock_Approvals::class,
             ];
             foreach ($tables as $table) {
                 if (!$table::create_table()) {

@@ -81,6 +81,73 @@ class StoreHealthCheckTest extends WC_Multi_Store_TestCase
         }
     }
 
+    /**
+     * Run one store's health check with the order webhook receiver on, the
+     * remote store answering its webhooks list with $webhooks.
+     */
+    private function checkWithWebhooks(array $webhooks, ?array &$alerts = null): array
+    {
+        $alerts = [];
+        Functions\when('get_option')->alias(function ($option, $default = false) {
+            return match ($option) {
+                'wc_multi_store_sync_settings' => ['enabled' => true, 'auth_method' => 'query_string'],
+                'wc_multi_store_sync_stores' => ['https://store1.com' => ['status' => 'active', 'consumer_key' => 'ck_test', 'consumer_secret' => 'cs_test']],
+                'wc_multi_store_sync_webhook_settings' => ['enabled' => true],
+                'wc_mss_health_failure_counts' => [],
+                default => $default,
+            };
+        });
+        Functions\when('wp_remote_get')->alias(fn(string $url) => [
+            'response' => ['code' => 200],
+            'body' => str_contains($url, '/webhooks') ? json_encode($webhooks) : '{"environment":{"version":"9.0"}}',
+        ]);
+        Functions\when('rest_url')->alias(fn($path) => 'https://example.com/wp-json/' . $path);
+        Functions\when('do_action')->alias(function (string $hook, ...$args) use (&$alerts) {
+            if ($hook === 'wc_mss_store_alert') {
+                $alerts[] = $args;
+            }
+        });
+        WC_Multi_Store_Settings::clear_static_cache();
+        WC_Multi_Store_API_Monitor::reset_for_testing();
+        $this->loadHealthCheckClass();
+
+        return (new WC_Multi_Store_Health_Check())->run_health_check()['https://store1.com'];
+    }
+
+    public function test_a_working_order_webhook_passes_the_health_check(): void
+    {
+        $result = $this->checkWithWebhooks([[
+            'status' => 'active', 'topic' => 'order.updated',
+            'delivery_url' => 'https://example.com/wp-json/wc-multi-store-sync/v1/webhook/order?store_url=https%3A%2F%2Fstore1.com',
+        ]], $alerts);
+
+        $this->assertSame('pass', $result['checks']['order_webhook']['status']);
+        $this->assertTrue($result['healthy']);
+        $this->assertSame([], $alerts);
+    }
+
+    public function test_a_disabled_order_webhook_is_reported_and_alerted_without_failing_the_api(): void
+    {
+        $result = $this->checkWithWebhooks([[
+            'status' => 'disabled', 'topic' => 'order.updated',
+            'delivery_url' => 'https://example.com/wp-json/wc-multi-store-sync/v1/webhook/order?store_url=https%3A%2F%2Fstore1.com',
+        ]], $alerts);
+
+        $this->assertSame('warning', $result['checks']['order_webhook']['status']);
+        $this->assertTrue($result['healthy'], 'products still sync while the webhook is off');
+        $this->assertStringContainsString('WooCommerce disabled', $result['message']);
+        $this->assertCount(1, $alerts);
+        $this->assertSame('order_webhook', $alerts[0][1]);
+    }
+
+    public function test_the_order_webhook_is_not_checked_while_the_receiver_is_off(): void
+    {
+        $this->loadHealthCheckClass();
+        $result = (new WC_Multi_Store_Health_Check())->run_health_check()['https://store1.com'];
+
+        $this->assertArrayNotHasKey('order_webhook', $result['checks']);
+    }
+
     // ── run_health_check ──────────────────────────────────────────
 
     public function test_run_health_check_returns_results_per_store(): void

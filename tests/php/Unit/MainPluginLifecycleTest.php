@@ -200,9 +200,9 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
 
         $this->subject()->maybe_upgrade_database();
 
-        $this->assertSame(10, $this->tablesCreated);
-        $this->assertSame('1.11', $this->updatedOptions['wc_mss_db_version']);
-        $this->assertContains('Database upgraded to version 1.11', $this->loggedMessages());
+        $this->assertSame(11, $this->tablesCreated);
+        $this->assertSame('1.12', $this->updatedOptions['wc_mss_db_version']);
+        $this->assertContains('Database upgraded to version 1.12', $this->loggedMessages());
     }
 
     public function test_older_schema_is_upgraded(): void
@@ -212,8 +212,8 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
 
         $this->subject()->maybe_upgrade_database();
 
-        $this->assertSame(10, $this->tablesCreated);
-        $this->assertSame('1.11', $this->options['wc_mss_db_version']);
+        $this->assertSame(11, $this->tablesCreated);
+        $this->assertSame('1.12', $this->options['wc_mss_db_version']);
     }
 
     public function test_upgrade_rechecks_the_persisted_version_under_lock(): void
@@ -222,7 +222,7 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
         Functions\when('get_option')->alias(
             static fn (string $key, mixed $default = false) => $key === 'wc_mss_db_version' ? '1.9' : $default
         );
-        $this->options['wc_mss_db_version'] = '1.11';
+        $this->options['wc_mss_db_version'] = '1.12';
 
         $this->subject()->maybe_upgrade_database();
 
@@ -239,7 +239,7 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
     public static function currentVersionProvider(): array
     {
         return [
-            'exactly current' => ['1.11'],
+            'exactly current' => ['1.12'],
             'newer (downgrade of plugin)' => ['2.0'],
             'later minor version' => ['1.12'],
         ];
@@ -266,7 +266,7 @@ class MainPluginLifecycleTest extends WC_Multi_Store_TestCase
 
         $this->subject()->activate();
 
-        $this->assertSame(10, $this->tablesCreated, 'activation shares the upgrade table list');
+        $this->assertSame(11, $this->tablesCreated, 'activation shares the upgrade table list');
     }
 
     public function test_activation_seeds_every_settings_option_disabled_by_default(): void

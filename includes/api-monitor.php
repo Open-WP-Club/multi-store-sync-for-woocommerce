@@ -160,6 +160,7 @@ class WC_Multi_Store_API_Monitor {
             'down' => __('not responding', 'multi-store-sync-for-woocommerce'),
             'degraded' => __('degraded', 'multi-store-sync-for-woocommerce'),
             'version_change' => __('remote software updated', 'multi-store-sync-for-woocommerce'),
+            'order_webhook' => __('orders not arriving', 'multi-store-sync-for-woocommerce'),
             default => $kind,
         };
     }

@@ -342,6 +342,7 @@ if (!class_exists('WC_Multi_Store_Sync')) {
         private static ?self $instance = null;
         public $sync_engine = null;
         public $api_client = null;
+        public $webhook_receiver = null;
         public WC_Multi_Store_Queue_Manager $queue_manager;
 
         public function __construct() {

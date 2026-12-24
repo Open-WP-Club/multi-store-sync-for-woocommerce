@@ -61,6 +61,8 @@ class WebhookReceiverHardeningTest extends WC_Multi_Store_TestCase
             'webhook_secret'       => self::SECRET,
             'trigger_statuses'     => ['processing', 'completed'],
             'allow_negative_stock' => false,
+            // These tests cover the deduction pipeline itself, without the approval step.
+            'deduction_mode'       => 'auto',
         ];
         $this->stores          = [self::STORE => ['status' => 'active']];
         $this->transients      = [];

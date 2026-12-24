@@ -410,6 +410,12 @@ do_action('wc_mss_api_error', $store_url, $error_message);
 // Stock fell below the configured low-stock threshold (email-notifications.php)
 do_action('wc_mss_low_stock_detected', $product_id, $store_url, $stock_quantity);
 
+// A stock change from a remote order waits for approval; $action is 'deduct' or 'restock' (webhook-receiver.php)
+do_action('wc_mss_stock_approval_pending', $store_url, $remote_order_id, $action);
+
+// An import of remote orders finished; the order reconciliation runs on it (remote-order-sync.php)
+do_action('wc_mss_remote_orders_synced', $results);
+
 // An item was moved to the Dead Letter Queue after exhausting retries.
 // No internal code hooks this — it's a free extension point for custom alerting/logging.
 do_action('wc_mss_dead_letter_added', $queue_item);
@@ -544,7 +550,7 @@ CREATE TABLE wp_wc_mss_sync_history (
 );
 ```
 
-This is one of several plugin-specific tables — others include `wc_mss_queue` (background queue), `wc_mss_webhook_logs`, `wc_mss_deletion_audit`, `wc_mss_remote_orders`, `wc_mss_conflict_log`, and `wc_mss_api_usage`. Each is created by its own class's `create_table()` method, called on plugin activation.
+This is one of several plugin-specific tables — others include `wc_mss_queue` (background queue), `wc_mss_webhook_logs`, `wc_mss_deletion_audit`, `wc_mss_remote_orders`, `wc_mss_conflict_log`, `wc_mss_stock_approvals` (stock changes from remote orders and their approvals; one row per order, kind of change and partial refund), and `wc_mss_api_usage`. Each is created by its own class's `create_table()` method, called on plugin activation.
 
 ---
 
@@ -720,7 +726,7 @@ WC_MSS_PHP_VERSION=8.3 WC_MSS_CACHE_MODE=none bash tests/integration/run.sh
 WC_MSS_PHP_VERSION=8.5 WC_MSS_CACHE_MODE=redis bash tests/integration/run.sh
 ```
 
-GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache on every push and before every release. The scenarios cover two-store sync, scheduled callbacks, propagation retries after a partial webhook enqueue, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
+GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache on every push and before every release. The scenarios cover two-store sync, scheduled callbacks, propagation retries after a partial webhook enqueue, stock approvals and returns, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
 
 ---
 

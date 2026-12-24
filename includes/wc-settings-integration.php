@@ -84,6 +84,14 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             $sections['conflicts'] = __('Conflicts', 'multi-store-sync-for-woocommerce');
         }
 
+        if (!empty(WC_Multi_Store_Settings::get_webhook_settings()['enabled'])) {
+            $pending = WC_Multi_Store_Stock_Approvals::waiting_count();
+            $sections['stock-approvals'] = $pending > 0
+                /* translators: %d: number of stock changes waiting for approval. */
+                ? sprintf(__('Stock Approvals (%d)', 'multi-store-sync-for-woocommerce'), $pending)
+                : __('Stock Approvals', 'multi-store-sync-for-woocommerce');
+        }
+
         $sections['deletion-audit']    = __('Deletion Audit', 'multi-store-sync-for-woocommerce');
         $sections['orphan-cleanup']    = __('Orphan Cleanup', 'multi-store-sync-for-woocommerce');
         $sections['dead-letter-queue'] = __('Dead Letters', 'multi-store-sync-for-woocommerce');
@@ -151,6 +159,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             'discrepancies'       => $this->output_discrepancies(),
             'conflicts'           => $this->output_conflicts(),
             'deletion-audit'      => $this->output_deletion_audit(),
+            'stock-approvals'     => $this->output_stock_approvals(),
             'orphan-cleanup'      => $this->output_orphan_cleanup(),
             'dead-letter-queue'   => $this->output_dead_letter_queue(),
             'sync-profiles'       => $this->output_sync_profiles(),
@@ -330,6 +339,15 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
         $logger = new WC_Multi_Store_Logger();
         $logs = $logger->get_log(500);
         include WC_MSS_PLUGIN_DIR . 'admin/views/logs.php';
+    }
+
+    /**
+     * Output the stock changes from remote orders, with those waiting for approval first
+     */
+    private function output_stock_approvals(): void {
+        $approvals = new WC_Multi_Store_Stock_Approvals();
+        $webhook_settings = WC_Multi_Store_Settings::get_webhook_settings();
+        include WC_MSS_PLUGIN_DIR . 'admin/views/stock-approvals.php';
     }
 
     /**
@@ -671,11 +689,24 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             }
         }
 
+        $restock_statuses = [];
+        $submitted_restock_statuses = isset($post['restock_statuses']) && is_array($post['restock_statuses']) ? $post['restock_statuses'] : [];
+        foreach ($submitted_restock_statuses as $submitted_status) {
+            $status = is_string($submitted_status) ? sanitize_key($submitted_status) : '';
+            if (in_array($status, WC_Multi_Store_Webhook_Receiver::RESTOCK_STATUS_OPTIONS, true)) {
+                $restock_statuses[] = $status;
+            }
+        }
+        $restock_statuses = array_values(array_unique($restock_statuses));
+
         $webhook_settings = [
             'enabled' => isset($post['webhook_enabled']),
             'webhook_secret' => $webhook_secret,
             'trigger_statuses' => array_values(array_unique($trigger_statuses)),
             'allow_negative_stock' => isset($post['allow_negative_stock']),
+            'deduction_mode' => $select_value('deduction_mode', ['manual', 'auto'], 'manual'),
+            'restock_mode' => $select_value('restock_mode', ['manual', 'off'], 'manual'),
+            'restock_statuses' => $restock_statuses,
             'auto_verify' => isset($post['auto_verify']),
             'webhook_log_retention_days' => max(30, min(180, intval($post['webhook_log_retention_days'] ?? 90))),
         ];
@@ -735,6 +766,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             'failed_sync_enabled'   => isset($post['email_failed_sync_enabled']),
             'api_error_enabled'     => isset($post['email_api_error_enabled']),
             'low_stock_enabled'     => isset($post['email_low_stock_enabled']),
+            'stock_approval_enabled' => isset($post['email_stock_approval_enabled']),
             'daily_summary_enabled' => isset($post['email_daily_summary_enabled']),
             'low_stock_threshold'   => max(0, intval($post['email_low_stock_threshold'] ?? $current_email_settings['low_stock_threshold'])),
             'daily_summary_time'    => isset($post['email_daily_summary_time']) ? sanitize_text_field($post['email_daily_summary_time']) : $current_email_settings['daily_summary_time'],

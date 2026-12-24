@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.0.0
+
+**Breaking:** stock changes from orders on remote stores now wait for approval by default. After updating, a new order on a remote store does not deduct the main store's stock until you approve it under **Multi-Store Sync → Stock Approvals**. To keep deducting automatically, set **Settings → Order-Based Stock Sync → New Orders** to "Deduct stock automatically".
+
+- Add the **Stock Approvals** page. It lists every stock change an order on a remote store asks for, with Approve and Reject buttons, one at a time or in bulk. Applied changes stay listed with their result. The tab and the dashboard show how many changes are waiting.
+- Return stock to the main store when an order on a remote store is cancelled, refunded or fails (choose the statuses under Settings). Returns always wait for approval and give back only what the order took, once. An order cancelled while its deduction is waiting drops the deduction.
+- Handle partial refunds. A refund that keeps the order's status reads the refunded products from the remote store and waits for approval. Refunds together never return more than the order took. A full refund after partial ones returns only the rest.
+- Find orders the webhook missed. After each import of remote orders, an order that changed no stock, or a cancellation that was never returned, is added to Stock Approvals with a note, whatever the deduction mode. Checking starts from the first import after the update.
+- Check each remote store's order webhook in the daily store health check. The check reports when no webhook sends orders here, when it is paused or disabled (WooCommerce disables a webhook after repeated failed deliveries), when it names another store, and when it only sends new orders. A broken webhook raises a store alert and shows on the Stock Approvals page.
+- Add an optional email when stock changes wait for approval, at most once an hour (Settings → Email Notifications, off by default).
+- Record what each remote order deducted and returned, so returns can be checked against it. Returns for orders handled before 6.0.0 show the quantities from the order and need checking before approval.
+- The remote store's webhook must use the "Order updated" topic. "Order created" does not report cancellations or refunds.
+
 ## 5.8.1
 
 - Fix Primary Site Wins failing to close conflicts for products whose description has line breaks, shortcodes or ampersands. WooCommerce returns descriptions with added paragraph markup and encoded entities, so the check after the sync now compares the text instead of the exact markup. The write itself had succeeded; a resync of the affected products now passes.

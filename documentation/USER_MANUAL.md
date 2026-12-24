@@ -957,9 +957,41 @@ The plugin can receive webhook events from child stores (e.g., stock deductions 
 2. Copy the **Webhook URL** and **Webhook Secret**
 3. On each child store, go to **WooCommerce > Settings > Advanced > Webhooks**
 4. Create a webhook:
-   - **Topic**: Order Created (or Order Updated)
+   - **Topic**: Order Updated (it also arrives when an order is created, and it is the only one that reports cancellations and refunds)
    - **Delivery URL**: Paste the URL from step 2
    - **Secret**: Paste the secret from step 2
+
+### New, Cancelled and Refunded Orders
+
+Two settings under **Settings → Order-Based Stock Sync** decide what happens to the main store's stock:
+
+| Setting | Options | Default |
+|---------|---------|---------|
+| **New Orders** | Wait for my approval · Deduct stock automatically | Wait for my approval |
+| **Cancelled and Refunded Orders** | Wait for my approval · Do not return stock | Wait for my approval |
+
+Tick the order statuses that return stock: **Cancelled**, **Refunded** and **Failed** (Cancelled and Refunded by default). Returns are never applied without approval.
+
+- A return gives back only what the order took from the main store's stock, and only once. A line that could not be deducted, for example for lack of stock, is not returned.
+- **Partial refunds:** a refund that leaves the order Processing or Completed is read from the remote store and waits for approval with the refunded products. All refunds of an order together never return more than it took. When the order is later refunded in full, only the rest is offered.
+- An order cancelled while its deduction is still waiting for approval simply drops the deduction: nothing was taken, so nothing is returned.
+- A refund of an order whose deduction is still waiting cannot be approved until the deduction is approved or rejected.
+- Orders handled before version 6.0.0 have no record of what they took. A return for one of them shows the quantities from the order, so you can check them first.
+- While a new order waits for approval, the other stores still sell the old stock, so a product can sell more than you have. Check the list often, or turn on the email below.
+
+### Stock Approvals
+
+**Multi-Store Sync → Stock Approvals** lists every stock change an order on a remote store asked for, with what is waiting first. The tab and the dashboard show how many are waiting.
+
+- **Approve** applies the change to the main store and sends the new stock to every store. **Reject** leaves the stock as it is; a rejected deduction is never applied by a later delivery of the same order.
+- A change that failed (for example, a product that no longer manages stock, or a refund the remote store could not be asked about) shows why and can be approved again once fixed.
+- Applied changes stay listed with their result, so you can see what each remote order did to your stock.
+- To get an email when something waits, tick **Stock changes waiting for approval** under **Settings → Email Notifications**. It is sent at most once an hour and counts everything waiting.
+
+### Missed Orders and Broken Webhooks
+
+- **Missed orders:** after each import of remote orders (Remote Orders, daily), the plugin compares the imported orders with what the webhook handled. An order that changed no stock, or a cancellation that was never returned, appears under Stock Approvals with the note "No webhook delivered this order". Missed orders always wait for approval. Checking starts from the first import after updating to 6.0.0.
+- **Webhook check:** the daily store health check reads each remote store's webhooks. If none sends orders here, if it is paused or disabled, if it uses another store's delivery URL, or if it only sends new orders, the store's status says so, a store alert is raised (emailed when API error alerts are on), and Stock Approvals shows a warning. WooCommerce disables a webhook by itself after repeated failed deliveries; set it back to **Active** on the remote store, and orders missed meanwhile appear after the next import.
 
 ### Security
 

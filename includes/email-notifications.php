@@ -27,6 +27,9 @@ class WC_Multi_Store_Email_Notifications {
      */
     const int NOTIFICATION_RATE_LIMIT = 12 * HOUR_IN_SECONDS;
 
+    /** At most one email an hour about stock changes waiting for approval; it counts everything waiting. */
+    const int STOCK_APPROVAL_RATE_LIMIT = HOUR_IN_SECONDS;
+
     /**
      * Initialize email notifications
      */
@@ -41,6 +44,7 @@ class WC_Multi_Store_Email_Notifications {
         add_action('wc_mss_store_alert', $this->send_store_alert_notification(...), 10, 3);
         add_action('wc_mss_low_stock_detected', $this->send_low_stock_notification(...), 10, 3);
         add_action('wc_mss_conflict_detected', $this->send_conflict_notification(...), 10, 4);
+        add_action('wc_mss_stock_approval_pending', $this->send_stock_approval_notification(...), 10, 3);
     }
 
     /**
@@ -57,6 +61,7 @@ class WC_Multi_Store_Email_Notifications {
             'low_stock_enabled' => false,
             'low_stock_threshold' => 10,
             'api_error_enabled' => true,
+            'stock_approval_enabled' => false,
             'daily_summary_time' => '08:00',
         ];
 
@@ -357,6 +362,45 @@ class WC_Multi_Store_Email_Notifications {
     }
 
     /**
+     * Email that stock changes from remote orders wait for approval
+     *
+     * Sent at most once an hour; the email counts every change waiting, so
+     * a busy hour gives one email rather than one per order.
+     *
+     * @param string $store_url Remote store the order came from
+     * @param int $order_id Order ID on the remote store
+     * @param string $action deduct or restock
+     */
+    public function send_stock_approval_notification(string $store_url, int $order_id, string $action): void {
+        $settings = self::get_settings();
+        if (empty($settings['enabled']) || empty($settings['stock_approval_enabled'])) {
+            return;
+        }
+        $slot = 'wc_mss_email_sent_stock_approval';
+        if (get_transient($slot)) {
+            return;
+        }
+        set_transient($slot, 1, self::STOCK_APPROVAL_RATE_LIMIT);
+
+        $waiting = max(1, WC_Multi_Store_Stock_Approvals::waiting_count());
+        $subject = sprintf(
+            /* translators: 1: site name, 2: number of stock changes waiting. */
+            _n('[%1$s] %2$d stock change waits for your approval', '[%1$s] %2$d stock changes wait for your approval', $waiting, 'multi-store-sync-for-woocommerce'),
+            get_bloginfo('name'),
+            $waiting
+        );
+
+        $this->send_email($settings['recipient_email'], $subject, $this->get_stock_approval_template([
+            'waiting'     => $waiting,
+            'store_url'   => $store_url,
+            'order_id'    => $order_id,
+            'action'      => $action,
+            'timestamp'   => current_time('mysql'),
+            'approve_url' => function_exists('admin_url') ? admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=stock-approvals') : '',
+        ]));
+    }
+
+    /**
      * Send daily summary email
      */
     public function send_daily_summary(): void {
@@ -640,6 +684,36 @@ class WC_Multi_Store_Email_Notifications {
             __('Low Stock Alert', 'multi-store-sync-for-woocommerce'),
             __('Inventory Alert', 'multi-store-sync-for-woocommerce'),
             '#d97706',
+            $lead . $table . $buttons
+        );
+    }
+
+    /**
+     * @param array{waiting: int, store_url: string, order_id: int, action: string, timestamp: string, approve_url: string} $data
+     */
+    private function get_stock_approval_template(array $data): string {
+        $lead = '<p style="margin:0 0 20px;font-size:14px;color:#3c434a;line-height:1.6;">'
+            . esc_html__('Orders on your remote stores asked to change the main store\'s stock. Nothing changes until you approve each change.', 'multi-store-sync-for-woocommerce')
+            . '</p>';
+
+        $table = '<table width="100%" cellpadding="0" cellspacing="0" border="0" '
+            . 'style="border-collapse:collapse;margin:0 0 24px;border-radius:6px;overflow:hidden;border:1px solid #dcdcde;">'
+            . $this->data_row(__('Waiting for approval', 'multi-store-sync-for-woocommerce'), esc_html((string) $data['waiting']), '#9a5001')
+            . $this->data_row(__('Latest order', 'multi-store-sync-for-woocommerce'), esc_html('#' . $data['order_id'] . ' · ' . $data['store_url']))
+            . $this->data_row(__('Change', 'multi-store-sync-for-woocommerce'), esc_html($data['action'] === WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK
+                ? __('Return stock', 'multi-store-sync-for-woocommerce')
+                : __('Deduct stock', 'multi-store-sync-for-woocommerce')))
+            . $this->data_row(__('Detected at', 'multi-store-sync-for-woocommerce'), esc_html($data['timestamp']))
+            . '</table>';
+
+        $buttons = $data['approve_url'] !== ''
+            ? '<p style="margin:0;">' . $this->action_button($data['approve_url'], __('Review Stock Approvals', 'multi-store-sync-for-woocommerce'), '#2271b1') . '</p>'
+            : '';
+
+        return $this->wrap_email(
+            __('Stock Changes Waiting', 'multi-store-sync-for-woocommerce'),
+            __('Stock Approval', 'multi-store-sync-for-woocommerce'),
+            '#9a5001',
             $lead . $table . $buttons
         );
     }

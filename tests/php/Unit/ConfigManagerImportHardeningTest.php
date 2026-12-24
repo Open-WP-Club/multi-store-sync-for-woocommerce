@@ -402,6 +402,25 @@ class ConfigManagerImportHardeningTest extends WC_Multi_Store_TestCase
         $this->assertSame('cs_new', $store['consumer_secret']);
     }
 
+    public function test_imported_stock_approval_settings_keep_only_known_return_statuses(): void
+    {
+        $this->options['wc_multi_store_sync_webhook_settings'] = ['webhook_secret' => 'existing-secret'];
+
+        WC_Multi_Store_Config_Manager::import([
+            'plugin_version' => '5.9.0',
+            'webhook_settings' => [
+                'deduction_mode' => 'manual',
+                'restock_mode' => 'auto',
+                'restock_statuses' => ['refunded', 'processing', ['nested'], 'cancelled'],
+            ],
+        ]);
+
+        $saved = $this->options['wc_multi_store_sync_webhook_settings'];
+        $this->assertSame('manual', $saved['deduction_mode']);
+        $this->assertSame('auto', $saved['restock_mode']);
+        $this->assertSame(['refunded', 'cancelled'], $saved['restock_statuses']);
+    }
+
     public function test_redacted_webhook_secret_keeps_the_existing_secret(): void
     {
         $this->options['wc_multi_store_sync_webhook_settings'] = ['webhook_secret' => 'existing-secret', 'enabled' => false];

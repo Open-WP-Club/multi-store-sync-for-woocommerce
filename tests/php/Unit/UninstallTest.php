@@ -123,7 +123,7 @@ class UninstallTest extends WC_Multi_Store_TestCase
         $this->runUninstall();
 
         $dropped = $this->droppedTables();
-        $this->assertCount(12, $dropped);
+        $this->assertCount(13, $dropped);
         $this->assertSame($dropped, array_unique($dropped));
         foreach ($dropped as $table) {
             $this->assertStringStartsWith('wp_wc_', $table, 'only plugin tables, never core ones');
@@ -146,6 +146,7 @@ class UninstallTest extends WC_Multi_Store_TestCase
             ...$this->constantValues(WC_Multi_Store_Dead_Letter_Queue::class, ['TABLE_NAME']),
             ...$this->constantValues(WC_Multi_Store_Conflict_Detector::class, ['HASHES_TABLE', 'LOG_TABLE']),
             ...$this->constantValues(WC_Multi_Store_Weekly_Verification_Report_Repository::class, ['TABLE_NAME']),
+            ...$this->constantValues(WC_Multi_Store_Stock_Approvals::class, ['TABLE_NAME']),
         ];
         $expected = array_map(fn(string $name) => 'wp_' . $name, $created);
 

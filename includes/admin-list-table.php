@@ -72,6 +72,10 @@ class WC_Multi_Store_Admin_List_Table extends WP_List_Table {
                 'mark_ignored' => __('Ignore', 'multi-store-sync-for-woocommerce'),
             ],
             'queue' => ['retry' => __('Retry', 'multi-store-sync-for-woocommerce')],
+            'stock-approvals' => [
+                'approve' => __('Approve', 'multi-store-sync-for-woocommerce'),
+                'reject' => __('Reject', 'multi-store-sync-for-woocommerce'),
+            ],
             'dead-letter-queue' => [
                 'retry' => __('Retry', 'multi-store-sync-for-woocommerce'),
                 'dismiss' => __('Dismiss', 'multi-store-sync-for-woocommerce'),
@@ -202,6 +206,16 @@ class WC_Multi_Store_Admin_List_Table extends WP_List_Table {
         echo '</div>';
     }
 
+    private static function decide_stock_change(string $action, int $id): true|WP_Error {
+        $receiver = WC_MSS()->webhook_receiver;
+        if ($receiver === null) {
+            return new WP_Error('receiver_unavailable', __('The webhook receiver is not loaded.', 'multi-store-sync-for-woocommerce'));
+        }
+        return $action === 'approve'
+            ? $receiver->approve($id, get_current_user_id())
+            : $receiver->reject($id, get_current_user_id());
+    }
+
     public static function process_item(string $type, string $action, int $id): mixed {
         if ($id < 1 || !isset(self::actions_for($type)[$action])) {
             return false;
@@ -223,6 +237,7 @@ class WC_Multi_Store_Admin_List_Table extends WP_List_Table {
         return match ($type) {
             'conflicts' => WC_Multi_Store_Conflict_Detector::resolve_conflict($id, $action),
             'queue' => WC_Multi_Store_Queue_Table::retry_item($id),
+            'stock-approvals' => self::decide_stock_change($action, $id),
             'dead-letter-queue' => $action === 'retry' ? WC_Multi_Store_Dead_Letter_Queue::retry_item($id) : WC_Multi_Store_Dead_Letter_Queue::resolve_item($id),
             'category-scan', 'verification' => WC_MSS()->queue_manager->add_product($id, 'manual_test', WC_Multi_Store_Queue_Manager::PRIORITY_HIGH, 'full_product'),
             default => false,

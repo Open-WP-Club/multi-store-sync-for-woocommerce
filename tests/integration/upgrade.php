@@ -136,7 +136,7 @@ WP_CLI::success('upgrade: legacy archives preserve bytes, deny HTTP access, and 
 
 global $wpdb;
 $conflict_table = $wpdb->prefix . WC_Multi_Store_Conflict_Detector::LOG_TABLE;
-mss_upgrade_check(get_option('wc_mss_db_version') === '1.11', 'Fresh activation did not verify the schema');
+mss_upgrade_check(get_option('wc_mss_db_version') === '1.12', 'Fresh activation did not verify the schema');
 $usage_columns = $wpdb->get_col("SHOW COLUMNS FROM {$wpdb->prefix}wc_mss_api_usage");
 mss_upgrade_check(in_array('error_code', $usage_columns, true) && in_array('retries', $usage_columns, true), 'API usage table is missing error_code or retries');
 mss_upgrade_check($wpdb->query("ALTER TABLE {$conflict_table} DROP COLUMN legacy_entry_key") !== false, 'Could not recreate legacy conflict schema');
@@ -180,7 +180,7 @@ try {
 
     remove_filter('query', $fail_second_insert);
     WC_Multi_Store_Sync::instance()->maybe_upgrade_database();
-    mss_upgrade_check(get_option('wc_mss_db_version') === '1.11' && get_option('wc_mss_conflict_db_migrated'), 'Successful retry did not record the repaired schema and migration');
+    mss_upgrade_check(get_option('wc_mss_db_version') === '1.12' && get_option('wc_mss_conflict_db_migrated'), 'Successful retry did not record the repaired schema and migration');
     mss_upgrade_check(get_option($legacy_conflict_key) === false && $count_copied_logs() === 2, 'Retry lost or duplicated legacy conflicts');
 } finally {
     remove_filter('query', $fail_second_insert);

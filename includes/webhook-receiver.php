@@ -26,6 +26,10 @@ class WC_Multi_Store_Webhook_Receiver {
     private const string PROPAGATION_PREFIX = 'wc_mss_wh_stock_pending_';
     private const string PROPAGATION_CURSOR = 'wc_mss_wh_stock_cursor';
 
+    /** Order statuses on a remote store that give an order's stock back. */
+    public const array DEFAULT_RESTOCK_STATUSES = ['cancelled', 'refunded'];
+    public const array RESTOCK_STATUS_OPTIONS = ['cancelled', 'refunded', 'failed'];
+
     /**
      * Flag to indicate webhook processing is in progress.
      * Used instead of define() so it can be reset after each webhook.
@@ -37,7 +41,17 @@ class WC_Multi_Store_Webhook_Receiver {
     /**
      * Constructor
      */
-    public function __construct() {
+    private WC_Multi_Store_Stock_Approvals $approvals;
+
+    /** @var Closure(string, int, int): (array|WP_Error) Reads a refund's line items from a remote store */
+    private Closure $refund_reader;
+
+    /**
+     * @param Closure(string, int, int): (array|WP_Error)|null $refund_reader For tests: store URL, order ID and refund ID to the refund's line items
+     */
+    public function __construct(?WC_Multi_Store_Stock_Approvals $approvals = null, ?Closure $refund_reader = null) {
+        $this->approvals = $approvals ?? new WC_Multi_Store_Stock_Approvals();
+        $this->refund_reader = $refund_reader ?? self::read_refund_items(...);
         add_action('rest_api_init', $this->register_routes(...));
         add_action(WC_Multi_Store_Action_Scheduler_Manager::ACTION_HOOK_QUEUE, $this->retry_stock_propagation(...), 5);
     }
@@ -361,6 +375,19 @@ class WC_Multi_Store_Webhook_Receiver {
             $trigger_statuses = ['processing', 'completed'];
         }
 
+        $restock_statuses = $webhook_settings['restock_statuses'] ?? self::DEFAULT_RESTOCK_STATUSES;
+        if (!is_array($restock_statuses)) {
+            $restock_statuses = self::DEFAULT_RESTOCK_STATUSES;
+        }
+        if (self::restock_mode($webhook_settings) !== 'off' && in_array($order_status, $restock_statuses, true)) {
+            return $this->handle_order_return($order_id, $order_status, $line_items, untrailingslashit($store_url));
+        }
+
+        // A partial refund keeps the order's status; only its refunds list grows.
+        if (self::restock_mode($webhook_settings) !== 'off' && is_array($order_data['refunds'] ?? null) && $order_data['refunds'] !== []) {
+            $this->handle_partial_refunds($order_id, $order_status, $order_data['refunds'], untrailingslashit($store_url));
+        }
+
         if (!in_array($order_status, $trigger_statuses)) {
             WC_Multi_Store_Logger::write(sprintf(
                 'Order #%d from %s skipped: Status "%s" not in trigger list',
@@ -392,21 +419,13 @@ class WC_Multi_Store_Webhook_Receiver {
         $order_key = md5($store_url . '|' . $order_id);
         $claim_key = self::RECEIPT_PREFIX . $order_key;
         $dedup_key = 'wc_mss_wh_seen_' . md5($store_url . '|' . $order_id . '|' . $order_status);
-        global $wpdb;
-        // INSERT IGNORE never updates an existing receipt; add_option() uses an
-        // upsert and cannot safely provide this claim under concurrent requests.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic durable claim; clear the corresponding option caches immediately below.
-        $claimed = $wpdb->query($wpdb->prepare(
-            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
-            $claim_key,
-            serialize(['state' => 'pending'])
-        ));
-        wp_cache_delete($claim_key, 'options');
-        wp_cache_delete('notoptions', 'options');
-        if ($claimed !== 1) {
+        if (!$this->claim_order($claim_key)) {
             $claim = get_option($claim_key, []);
             if (is_array($claim) && ($claim['state'] ?? '') === 'completed') {
                 return $this->duplicate_order_response($order_id);
+            }
+            if (is_array($claim) && ($claim['state'] ?? '') === 'awaiting_approval') {
+                return $this->awaiting_approval_response($order_id, true);
             }
             $propagated = $this->process_propagation_job($order_key);
             if ($propagated === true) {
@@ -453,6 +472,37 @@ class WC_Multi_Store_Webhook_Receiver {
         // Log order received
         WC_Multi_Store_Webhook_Logger::log_order_received($order_data, $store_url, WC_Multi_Store_Webhook_Logger::get_client_ip());
 
+        if (self::deduction_mode($webhook_settings) === 'manual') {
+            return $this->hold_deduction_for_approval($order_id, $order_status, $line_items, $store_url, $claim_key);
+        }
+
+        return $this->deduct_for_order($order_id, $line_items, $store_url, $order_key, $claim_key, $dedup_key, $start_time);
+    }
+
+    /**
+     * Atomically claim an order before any stock write
+     *
+     * @return bool True when this request now owns the order, false when it already had a receipt
+     */
+    private function claim_order(string $claim_key): bool {
+        global $wpdb;
+        // INSERT IGNORE never updates an existing receipt; add_option() uses an
+        // upsert and cannot safely provide this claim under concurrent requests.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic durable claim; clear the corresponding option caches immediately below.
+        $claimed = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            $claim_key,
+            serialize(['state' => 'pending'])
+        ));
+        wp_cache_delete($claim_key, 'options');
+        wp_cache_delete('notoptions', 'options');
+        return $claimed === 1;
+    }
+
+    /**
+     * Deduct an order's lines from the main store and queue the new stock to every store
+     */
+    private function deduct_for_order(int $order_id, array $line_items, string $store_url, string $order_key, string $claim_key, string $dedup_key, float $start_time): WP_REST_Response|WP_Error {
         // Process stock deduction
         try {
             $result = $this->process_stock_deduction($order_id, $line_items, $store_url);
@@ -522,7 +572,7 @@ class WC_Multi_Store_Webhook_Receiver {
         // Mark the order as handled unless every line failed. A retry is only safe when nothing
         // was deducted; after a partial success it would deduct the successful lines again.
         if ($result['products_failed'] === 0 || !empty($result['deductions_uncertain'])) {
-            update_option($claim_key, ['state' => 'completed', 'deductions_uncertain' => !empty($result['deductions_uncertain'])], false);
+            update_option($claim_key, ['state' => 'completed', 'deductions_uncertain' => !empty($result['deductions_uncertain']), 'deducted' => []], false);
             set_transient($dedup_key, 1, HOUR_IN_SECONDS);
         } else {
             // All failures occurred before a confirmed or possible stock write.
@@ -530,6 +580,661 @@ class WC_Multi_Store_Webhook_Receiver {
         }
 
         return new WP_REST_Response($result, 200);
+    }
+
+    /** 'manual' (default) waits for approval; 'auto' deducts as soon as an order arrives. */
+    public static function deduction_mode(array $settings): string {
+        return ($settings['deduction_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual';
+    }
+
+    /** 'manual' (default) waits for approval, 'off' ignores returns. Returns are never applied without a person. */
+    public static function restock_mode(array $settings): string {
+        return ($settings['restock_mode'] ?? 'manual') === 'off' ? 'off' : 'manual';
+    }
+
+    /**
+     * Tell listeners, such as the email notifications, that a stock change waits for approval
+     */
+    private function announce_pending(string $store_url, int $order_id, string $action, string $reason): void {
+        WC_Multi_Store_Webhook_Logger::log(WC_Multi_Store_Webhook_Log_Type::APPROVAL_PENDING->value, [
+            'store_url' => $store_url,
+            'remote_order_id' => $order_id,
+            'change_reason' => $reason,
+        ]);
+        do_action('wc_mss_stock_approval_pending', $store_url, $order_id, $action);
+    }
+
+    private function awaiting_approval_response(int $order_id, bool $duplicate = false): WP_REST_Response {
+        return new WP_REST_Response([
+            'success' => true,
+            'message' => 'Order stock change is waiting for approval on the main store.',
+            'order_id' => $order_id,
+            'awaiting_approval' => true,
+            'duplicate' => $duplicate,
+        ], 200);
+    }
+
+    /**
+     * The lines an order asks for, matched to main-store products by SKU
+     *
+     * @return list<array{product_id: int, sku: string, quantity: int, name: string}>
+     */
+    private function order_lines(array $line_items): array {
+        $lines = [];
+        foreach ($line_items as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $raw_quantity = $item['quantity'] ?? 0;
+            $quantity = is_numeric($raw_quantity) && $raw_quantity > 0 ? absint($raw_quantity) : 0;
+            if ($quantity <= 0) {
+                continue;
+            }
+            $sku = sanitize_text_field(is_scalar($item['sku'] ?? null) ? (string) $item['sku'] : '');
+            $lines[] = [
+                'product_id' => $sku !== '' ? (int) wc_get_product_id_by_sku($sku) : 0,
+                'sku' => $sku,
+                'quantity' => $quantity,
+                'name' => sanitize_text_field(is_scalar($item['name'] ?? null) ? (string) $item['name'] : ''),
+            ];
+        }
+        return $lines;
+    }
+
+    /**
+     * @return list<array{product_id: int, sku: string, quantity: int}>
+     */
+    private static function lines_from_job(array $job): array {
+        $lines = [];
+        foreach (($job['product_data'] ?? []) as $product_id => $data) {
+            if (!is_array($data) || (int) ($data['quantity'] ?? 0) <= 0) {
+                continue;
+            }
+            $lines[] = [
+                'product_id' => (int) $product_id,
+                'sku' => (string) ($data['sku'] ?? ''),
+                'quantity' => (int) $data['quantity'],
+            ];
+        }
+        return $lines;
+    }
+
+    /**
+     * What an order took from the main store's stock
+     *
+     * @return list<array{product_id: int, sku: string, quantity: int}>|null Null when it is not known
+     */
+    private function deducted_lines(string $order_key, array $receipt): ?array {
+        if (isset($receipt['deducted']) && is_array($receipt['deducted'])) {
+            return array_values($receipt['deducted']);
+        }
+        if (!empty($receipt['rejected'])) {
+            return [];
+        }
+        // Stock was deducted and is still being queued to the stores.
+        wp_cache_delete(self::PROPAGATION_PREFIX . $order_key, 'options');
+        $job = get_option(self::PROPAGATION_PREFIX . $order_key, null);
+        if (is_array($job)) {
+            return self::lines_from_job($job);
+        }
+        return null;
+    }
+
+    /**
+     * Keep an order's deduction until someone approves it
+     */
+    private function hold_deduction_for_approval(int $order_id, string $order_status, array $line_items, string $store_url, string $claim_key, string $note = ''): WP_REST_Response|WP_Error {
+        $lines = $this->order_lines($line_items);
+        $id = $this->approvals->create($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT, WC_Multi_Store_Stock_Approvals::STATUS_PENDING, $order_status, $lines, $note);
+        if ($id === false) {
+            delete_option($claim_key);
+            return new WP_Error('approval_not_saved', __('The order could not be saved for approval. Please retry later.', 'multi-store-sync-for-woocommerce'), ['status' => 503]);
+        }
+
+        if ($id === 0) {
+            // The order was recorded before; a deduction that failed without taking stock may be approved again.
+            $existing = $this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT);
+            $status = $existing['status'] ?? '';
+            if ($existing !== null && $status === WC_Multi_Store_Stock_Approvals::STATUS_FAILED) {
+                $this->approvals->transition($existing['id'], WC_Multi_Store_Stock_Approvals::STATUS_FAILED, WC_Multi_Store_Stock_Approvals::STATUS_PENDING);
+                $status = WC_Multi_Store_Stock_Approvals::STATUS_PENDING;
+            }
+            if (in_array($status, [WC_Multi_Store_Stock_Approvals::STATUS_PENDING, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING], true)) {
+                update_option($claim_key, ['state' => 'awaiting_approval'], false);
+                return $this->awaiting_approval_response($order_id, true);
+            }
+            update_option($claim_key, ['state' => 'completed', 'deducted' => [], 'rejected' => $status === WC_Multi_Store_Stock_Approvals::STATUS_REJECTED], false);
+            return $this->duplicate_order_response($order_id);
+        }
+
+        if (!update_option($claim_key, ['state' => 'awaiting_approval'], false)) {
+            WC_Multi_Store_Logger::write('Could not mark order ' . $order_id . ' as awaiting approval', 'error');
+        }
+        $this->announce_pending($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT, sprintf(
+            /* translators: %d: number of order lines. */
+            __('Stock deduction for %d line(s) is waiting for approval.', 'multi-store-sync-for-woocommerce'),
+            count($lines)
+        ));
+        WC_Multi_Store_Logger::write(sprintf('Order #%d from %s is waiting for approval before stock is deducted', $order_id, $store_url));
+
+        return $this->awaiting_approval_response($order_id);
+    }
+
+    /**
+     * An order on a remote store was cancelled or refunded: give back what it took
+     */
+    private function handle_order_return(int $order_id, string $order_status, array $line_items, string $store_url, string $note = ''): WP_REST_Response|WP_Error {
+        $order_key = md5($store_url . '|' . $order_id);
+        $claim_key = self::RECEIPT_PREFIX . $order_key;
+
+        $existing = $this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK);
+        if ($existing !== null) {
+            return new WP_REST_Response([
+                'success' => true,
+                'message' => 'The return of this order is already recorded.',
+                'order_id' => $order_id,
+                'duplicate' => true,
+            ], 200);
+        }
+
+        wp_cache_delete($claim_key, 'options');
+        $receipt = get_option($claim_key, null);
+        if (!is_array($receipt)) {
+            return new WP_REST_Response([
+                'success' => true,
+                'message' => 'No stock was taken for this order; nothing to return.',
+                'order_id' => $order_id,
+            ], 200);
+        }
+
+        if (($receipt['state'] ?? '') === 'awaiting_approval') {
+            // Nothing was taken yet: the waiting deduction is simply no longer needed.
+            $pending = $this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT);
+            // Someone may be approving it right now; let the delivery retry once that is settled.
+            if ($pending !== null && !$this->approvals->transition(
+                    $pending['id'],
+                    WC_Multi_Store_Stock_Approvals::STATUS_PENDING,
+                    WC_Multi_Store_Stock_Approvals::STATUS_REJECTED,
+                    sprintf(
+                        /* translators: %s: order status on the remote store, such as cancelled. */
+                        __('Not deducted: the order became %s on the remote store before it was approved.', 'multi-store-sync-for-woocommerce'),
+                        $order_status
+                    )
+                )) {
+                return new WP_Error('order_processing_pending', __('The order is being approved. Please retry later.', 'multi-store-sync-for-woocommerce'), ['status' => 503]);
+            }
+            update_option($claim_key, ['state' => 'completed', 'deducted' => [], 'rejected' => true], false);
+            return new WP_REST_Response([
+                'success' => true,
+                'message' => 'The order was waiting for approval; its stock deduction was cancelled.',
+                'order_id' => $order_id,
+            ], 200);
+        }
+
+        if (($receipt['state'] ?? '') !== 'completed' && $this->deducted_lines($order_key, $receipt) === null) {
+            return new WP_Error('order_processing_pending', __('The order is still being processed. Please retry later.', 'multi-store-sync-for-woocommerce'), ['status' => 503]);
+        }
+        // What the order took and has not had back through earlier refunds.
+        $lines = $this->remaining_lines($order_key, $receipt);
+        if ($lines === []) {
+            return new WP_REST_Response([
+                'success' => true,
+                'message' => 'No stock was taken for this order, or all of it was returned; nothing to return.',
+                'order_id' => $order_id,
+            ], 200);
+        }
+
+        // Orders handled before deductions were recorded: only a person can confirm the quantities.
+        if ($lines === null) {
+            $lines = $this->order_lines($line_items);
+            $note = trim($note . ' ' . __('This order was handled before the plugin recorded what each order deducted. Check the quantities before approving.', 'multi-store-sync-for-woocommerce'));
+        }
+
+        $id = $this->approvals->create(
+            $store_url,
+            $order_id,
+            WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK,
+            WC_Multi_Store_Stock_Approvals::STATUS_PENDING,
+            $order_status,
+            $lines,
+            $note
+        );
+        if ($id === false) {
+            return new WP_Error('approval_not_saved', __('The return could not be saved. Please retry later.', 'multi-store-sync-for-woocommerce'), ['status' => 503]);
+        }
+        if ($id === 0) {
+            return new WP_REST_Response(['success' => true, 'message' => 'The return of this order is already recorded.', 'order_id' => $order_id, 'duplicate' => true], 200);
+        }
+
+        $this->announce_pending($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, sprintf(
+            /* translators: %s: order status on the remote store, such as cancelled. */
+            __('Order became %s; returning its stock is waiting for approval.', 'multi-store-sync-for-woocommerce'),
+            $order_status
+        ));
+        return $this->awaiting_approval_response($order_id);
+    }
+
+    /**
+     * An order kept its status but gained refunds: record the products of each new refund for approval
+     *
+     * @param array<mixed> $refunds The order's refunds list from the webhook payload
+     */
+    private function handle_partial_refunds(int $order_id, string $order_status, array $refunds, string $store_url): void {
+        $refund_ids = [];
+        foreach ($refunds as $refund) {
+            $refund_id = is_array($refund) && is_scalar($refund['id'] ?? null) ? absint($refund['id']) : 0;
+            if ($refund_id > 0) {
+                $refund_ids[$refund_id] = true;
+            }
+        }
+
+        $claim_key = self::RECEIPT_PREFIX . md5($store_url . '|' . $order_id);
+        wp_cache_delete($claim_key, 'options');
+        if ($refund_ids === [] || !is_array(get_option($claim_key, null))) {
+            // Nothing was taken for this order, so a refund has nothing to give back.
+            return;
+        }
+
+        foreach (array_keys($refund_ids) as $refund_id) {
+            if ($this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, $refund_id) !== null) {
+                continue;
+            }
+
+            $items = ($this->refund_reader)($store_url, $order_id, $refund_id);
+            $note = '';
+            if (is_wp_error($items)) {
+                $note = sprintf(
+                    /* translators: %s: error from the remote store. */
+                    __('The refunded products could not be read from the remote store (%s). Approving reads them again.', 'multi-store-sync-for-woocommerce'),
+                    $items->get_error_message()
+                );
+                $lines = [];
+            } else {
+                $lines = $this->order_lines($items);
+            }
+
+            if ($lines === [] && $note === '') {
+                // A refund of money only: record it so it is not read again.
+                $id = $this->approvals->create($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, WC_Multi_Store_Stock_Approvals::STATUS_APPLIED, $order_status, [], '', $refund_id);
+                if ($id) {
+                    $this->approvals->transition($id, WC_Multi_Store_Stock_Approvals::STATUS_APPLIED, WC_Multi_Store_Stock_Approvals::STATUS_APPLIED, __('This refund returned no products.', 'multi-store-sync-for-woocommerce'));
+                }
+                continue;
+            }
+
+            $id = $this->approvals->create($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, WC_Multi_Store_Stock_Approvals::STATUS_PENDING, $order_status, $lines, $note, $refund_id);
+            if ($id === false) {
+                WC_Multi_Store_Logger::write(sprintf('Could not save refund #%d of order #%d from %s for approval', $refund_id, $order_id, $store_url), 'error');
+                continue;
+            }
+            if ($id > 0) {
+                $this->announce_pending($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, sprintf(
+                    /* translators: %d: refund ID on the remote store. */
+                    __('Partial refund #%d; returning its products is waiting for approval.', 'multi-store-sync-for-woocommerce'),
+                    $refund_id
+                ));
+            }
+        }
+    }
+
+    /**
+     * Read a refund's line items from the remote store
+     *
+     * @return array<mixed>|WP_Error Line items with positive quantities
+     */
+    private static function read_refund_items(string $store_url, int $order_id, int $refund_id): array|WP_Error {
+        foreach (WC_Multi_Store_Settings::get_active_stores() as $url => $config) {
+            if (untrailingslashit((string) $url) !== $store_url) {
+                continue;
+            }
+            $refund = WC_Multi_Store_API_Client::for_store((string) $url, (array) $config)->get(sprintf('orders/%d/refunds/%d', $order_id, $refund_id));
+            if (is_wp_error($refund)) {
+                return $refund;
+            }
+            $items = [];
+            foreach ((array) ($refund['line_items'] ?? []) as $item) {
+                if (is_array($item) && is_numeric($item['quantity'] ?? null)) {
+                    // Refund lines carry negative quantities.
+                    $items[] = ['quantity' => abs((int) $item['quantity'])] + $item;
+                }
+            }
+            return $items;
+        }
+        return new WP_Error('unknown_store', __('The store is not registered in the system.', 'multi-store-sync-for-woocommerce'));
+    }
+
+    /**
+     * Limit a return to what the order took and has not had back yet
+     *
+     * @param array<string, mixed> $receipt The order's receipt
+     * @param list<array<string, mixed>>|null $lines Lines asked for; null asks for everything left
+     * @return list<array{product_id: int, sku: string, quantity: int}>|null Null when what the order took is not known
+     */
+    private function remaining_lines(string $order_key, array $receipt, ?array $lines = null): ?array {
+        $taken = $this->deducted_lines($order_key, $receipt);
+        if ($taken === null) {
+            return null;
+        }
+
+        $remaining = [];
+        foreach ($taken as $line) {
+            $remaining[$line['product_id']] = ($remaining[$line['product_id']] ?? 0) + $line['quantity'];
+        }
+        foreach ((array) ($receipt['returned'] ?? []) as $product_id => $quantity) {
+            $remaining[(int) $product_id] = ($remaining[(int) $product_id] ?? 0) - (int) $quantity;
+        }
+
+        $capped = [];
+        foreach ($lines ?? $taken as $line) {
+            $product_id = (int) ($line['product_id'] ?? 0);
+            $sku = (string) ($line['sku'] ?? '');
+            if ($product_id <= 0 && $sku !== '') {
+                $product_id = (int) wc_get_product_id_by_sku($sku);
+            }
+            $quantity = min((int) ($line['quantity'] ?? 0), max(0, $remaining[$product_id] ?? 0));
+            if ($product_id <= 0 || $quantity <= 0) {
+                continue;
+            }
+            $remaining[$product_id] -= $quantity;
+            $line['product_id'] = $product_id;
+            $line['quantity'] = $quantity;
+            $capped[] = $line;
+        }
+        return $capped;
+    }
+
+    /**
+     * Remember what an order has had back, so later refunds cannot return it again
+     *
+     * @param array<int, array{quantity: int}> $restored Returned quantities by product ID
+     */
+    private function record_returned(string $store_url, int $order_id, array $restored): void {
+        $claim_key = self::RECEIPT_PREFIX . md5($store_url . '|' . $order_id);
+        wp_cache_delete($claim_key, 'options');
+        $receipt = get_option($claim_key, null);
+        if (!is_array($receipt)) {
+            return;
+        }
+        $returned = (array) ($receipt['returned'] ?? []);
+        foreach ($restored as $product_id => $data) {
+            $returned[$product_id] = (int) ($returned[$product_id] ?? 0) + (int) $data['quantity'];
+        }
+        $receipt['returned'] = $returned;
+        update_option($claim_key, $receipt, false);
+    }
+
+    /**
+     * An order the order import found but no webhook delivered: record it for approval
+     *
+     * Missed orders always wait for a person, whatever the deduction mode, since a
+     * missing delivery means something between the stores is not working.
+     *
+     * @param array<mixed> $line_items The order's line items, with sku, quantity and name
+     * @return string The kind of change recorded (deduct or restock), or '' when nothing was missing
+     */
+    public function reconcile_order(string $store_url, int $order_id, string $order_status, array $line_items): string {
+        $settings = WC_Multi_Store_Settings::get_webhook_settings();
+        if (empty($settings['enabled']) || $order_id <= 0) {
+            return '';
+        }
+        $store_url = untrailingslashit($store_url);
+        $claim_key = self::RECEIPT_PREFIX . md5($store_url . '|' . $order_id);
+        $note = __('No webhook delivered this order; it was found among the orders imported from the remote store.', 'multi-store-sync-for-woocommerce');
+
+        $restock_statuses = is_array($settings['restock_statuses'] ?? null) ? $settings['restock_statuses'] : self::DEFAULT_RESTOCK_STATUSES;
+        if (in_array($order_status, $restock_statuses, true)) {
+            wp_cache_delete($claim_key, 'options');
+            $receipt = get_option($claim_key, null);
+            if (self::restock_mode($settings) === 'off' || !is_array($receipt)
+                || $this->approvals->find_for_order($store_url, $order_id, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK) !== null) {
+                return '';
+            }
+            $response = $this->handle_order_return($order_id, $order_status, $line_items, $store_url, $note);
+            return !is_wp_error($response) && !empty($response->get_data()['awaiting_approval']) ? WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK : '';
+        }
+
+        $trigger_statuses = is_array($settings['trigger_statuses'] ?? null) ? $settings['trigger_statuses'] : ['processing', 'completed'];
+        if ($line_items === [] || !in_array($order_status, $trigger_statuses, true) || !$this->claim_order($claim_key)) {
+            return '';
+        }
+        $held = $this->hold_deduction_for_approval($order_id, $order_status, $line_items, $store_url, $claim_key, $note);
+        return is_wp_error($held) ? '' : WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT;
+    }
+
+    /**
+     * Add an order's lines back to the main store's stock and queue the new stock to every store
+     *
+     * @param list<array{product_id?: int, sku?: string, quantity?: int}> $lines
+     * @return array{status: string, message: string}
+     */
+    private function return_stock(string $store_url, int $order_id, array $lines, int $approval_id): array {
+        $restored = [];
+        $errors = [];
+        foreach ($lines as $line) {
+            $quantity = (int) ($line['quantity'] ?? 0);
+            $sku = (string) ($line['sku'] ?? '');
+            $product_id = (int) ($line['product_id'] ?? 0);
+            if ($product_id <= 0 && $sku !== '') {
+                $product_id = (int) wc_get_product_id_by_sku($sku);
+            }
+            $product = $product_id > 0 ? wc_get_product($product_id) : null;
+            if ($quantity <= 0) {
+                continue;
+            }
+            if (!$product) {
+                /* translators: %s: product SKU. */
+                $errors[] = sprintf(__('Product with SKU "%s" not found in main store', 'multi-store-sync-for-woocommerce'), $sku);
+                continue;
+            }
+            if (!$product->managing_stock()) {
+                /* translators: %s: product SKU. */
+                $errors[] = sprintf(__('Product %s does not manage stock', 'multi-store-sync-for-woocommerce'), $product->get_sku());
+                continue;
+            }
+
+            $old_stock = (int) $product->get_stock_quantity();
+            self::$is_processing_webhook = true;
+            try {
+                $new_stock = wc_update_product_stock($product, $quantity, 'increase');
+            } catch (\Throwable $e) {
+                $new_stock = false;
+            } finally {
+                self::$is_processing_webhook = false;
+            }
+            if ($new_stock === false || $new_stock === null) {
+                /* translators: %s: product SKU. */
+                $errors[] = sprintf(__('Stock for %s could not be updated', 'multi-store-sync-for-woocommerce'), $product->get_sku());
+                continue;
+            }
+
+            WC_Multi_Store_Stock_Update_Tracker::record_webhook_update($product->get_id(), $store_url);
+            WC_Multi_Store_Webhook_Logger::log(WC_Multi_Store_Webhook_Log_Type::STOCK_RESTORED->value, [
+                'store_url' => $store_url,
+                'remote_order_id' => $order_id,
+                'product_id' => $product->get_id(),
+                'product_sku' => $product->get_sku(),
+                'old_stock' => $old_stock,
+                'new_stock' => (int) $new_stock,
+                'quantity_changed' => $quantity,
+                'change_reason' => __('Order cancelled or refunded on the remote store', 'multi-store-sync-for-woocommerce'),
+            ]);
+            $restored[$product->get_id()] = ['sku' => $product->get_sku(), 'quantity' => $quantity, 'new_stock' => (int) $new_stock];
+        }
+
+        if ($restored !== []) {
+            $this->record_returned($store_url, $order_id, $restored);
+            // Queue the new stock through the same durable job as a deduction, so a failing store is retried.
+            $job_suffix = md5('restock|' . $store_url . '|' . $order_id . '|' . $approval_id);
+            $saved = update_option(self::PROPAGATION_PREFIX . $job_suffix, [
+                'kind' => 'restock',
+                'products' => array_fill_keys(array_keys($restored), null),
+                'product_data' => $restored,
+                'order_id' => $order_id,
+                'store_url' => $store_url,
+                'dedup_key' => '',
+                'deductions_uncertain' => false,
+            ], false);
+            if ($saved) {
+                $this->process_propagation_job($job_suffix);
+            } else {
+                $errors[] = __('Stock was returned, but sending it to the stores must be started with a sync.', 'multi-store-sync-for-woocommerce');
+            }
+        }
+
+        $message = sprintf(
+            /* translators: %d: number of products whose stock was returned. */
+            _n('Returned stock for %d product.', 'Returned stock for %d products.', count($restored), 'multi-store-sync-for-woocommerce'),
+            count($restored)
+        );
+        if ($errors !== []) {
+            $message .= ' ' . implode('; ', $errors);
+        }
+        WC_Multi_Store_Logger::write(sprintf('Order #%d from %s: %s', $order_id, $store_url, $message));
+
+        return [
+            'status' => $restored === [] && $errors !== [] ? WC_Multi_Store_Stock_Approvals::STATUS_FAILED : WC_Multi_Store_Stock_Approvals::STATUS_APPLIED,
+            'message' => $message,
+        ];
+    }
+
+    /**
+     * Apply a stock change that was waiting for approval
+     */
+    public function approve(int $approval_id, int $user_id = 0): true|WP_Error {
+        $row = $this->approvals->find($approval_id);
+        if ($row === null) {
+            return new WP_Error('approval_not_found', __('This stock change no longer exists.', 'multi-store-sync-for-woocommerce'));
+        }
+        $from = $row['status'];
+        if (!in_array($from, [WC_Multi_Store_Stock_Approvals::STATUS_PENDING, WC_Multi_Store_Stock_Approvals::STATUS_FAILED], true)
+            || !$this->approvals->transition($approval_id, $from, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING)) {
+            return new WP_Error('approval_not_pending', __('This stock change was already handled.', 'multi-store-sync-for-woocommerce'));
+        }
+
+        try {
+            return $this->apply_approved($row, $approval_id, $user_id);
+        } catch (\Throwable $e) {
+            $message = WC_Multi_Store_API_Client::sanitize_error_message($e->getMessage());
+            $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, WC_Multi_Store_Stock_Approvals::STATUS_FAILED, $message, $user_id);
+            return new WP_Error('approval_failed', $message);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $row A row this request has moved to processing
+     */
+    private function apply_approved(array $row, int $approval_id, int $user_id): true|WP_Error {
+        $store_url = (string) $row['store_url'];
+        $order_id = (int) $row['remote_order_id'];
+
+        if ($row['action'] === WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK) {
+            return $this->apply_return($row, $approval_id, $user_id);
+        }
+
+        $order_key = md5($store_url . '|' . $order_id);
+        $dedup_key = 'wc_mss_wh_seen_' . md5($store_url . '|' . $order_id . '|' . $row['order_status']);
+        $response = $this->deduct_for_order($order_id, $row['lines'], $store_url, $order_key, self::RECEIPT_PREFIX . $order_key, $dedup_key, microtime(true));
+        if (is_wp_error($response)) {
+            $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, WC_Multi_Store_Stock_Approvals::STATUS_FAILED, $response->get_error_message(), $user_id);
+            return $response;
+        }
+
+        $data = $response->get_data();
+        $deducted = (int) ($data['products_processed'] ?? 0);
+        $failed = (int) ($data['products_failed'] ?? 0);
+        $message = sprintf(
+            /* translators: 1: products deducted, 2: products that failed. */
+            __('Deducted stock for %1$d product(s); %2$d failed.', 'multi-store-sync-for-woocommerce'),
+            $deducted,
+            $failed
+        );
+        if (!empty($data['errors'])) {
+            $message .= ' ' . implode('; ', (array) $data['errors']);
+        }
+        if ($response->get_status() === 202) {
+            $message .= ' ' . __('Sending the new stock to some stores is retried automatically.', 'multi-store-sync-for-woocommerce');
+        }
+        $status = $deducted === 0 && $failed > 0 ? WC_Multi_Store_Stock_Approvals::STATUS_FAILED : WC_Multi_Store_Stock_Approvals::STATUS_APPLIED;
+        $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, $status, $message, $user_id);
+
+        return $status === WC_Multi_Store_Stock_Approvals::STATUS_APPLIED ? true : new WP_Error('deduction_failed', $message);
+    }
+
+    /**
+     * @param array<string, mixed> $row A return this request has moved to processing
+     */
+    private function apply_return(array $row, int $approval_id, int $user_id): true|WP_Error {
+        $store_url = (string) $row['store_url'];
+        $order_id = (int) $row['remote_order_id'];
+        $refund_id = (int) ($row['refund_id'] ?? 0);
+        $lines = (array) $row['lines'];
+        $fail = function (string $message, string $code, string $to = WC_Multi_Store_Stock_Approvals::STATUS_FAILED) use ($approval_id, $user_id): WP_Error {
+            $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, $to, $message, $user_id);
+            return new WP_Error($code, $message);
+        };
+
+        if ($refund_id > 0 && $lines === []) {
+            // The refund could not be read when it arrived.
+            $items = ($this->refund_reader)($store_url, $order_id, $refund_id);
+            if (is_wp_error($items)) {
+                return $fail(sprintf(
+                    /* translators: %s: error from the remote store. */
+                    __('The refunded products could not be read from the remote store: %s', 'multi-store-sync-for-woocommerce'),
+                    $items->get_error_message()
+                ), 'refund_unreadable');
+            }
+            $lines = $this->order_lines($items);
+            $this->approvals->set_lines($approval_id, $lines);
+        }
+
+        $order_key = md5($store_url . '|' . $order_id);
+        wp_cache_delete(self::RECEIPT_PREFIX . $order_key, 'options');
+        $receipt = get_option(self::RECEIPT_PREFIX . $order_key, null);
+        $receipt = is_array($receipt) ? $receipt : [];
+        if (($receipt['state'] ?? '') === 'awaiting_approval') {
+            $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, WC_Multi_Store_Stock_Approvals::STATUS_PENDING);
+            return new WP_Error('deduction_waiting', __('Approve or reject the order\'s stock deduction first: nothing was taken from stock yet.', 'multi-store-sync-for-woocommerce'));
+        }
+
+        // Never give back more than the order took, whatever earlier returns already gave.
+        $lines = $this->remaining_lines($order_key, $receipt, $lines) ?? $lines;
+        if ($lines === []) {
+            $message = __('Nothing to return: the order took none of these products, or they were already returned.', 'multi-store-sync-for-woocommerce');
+            $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, WC_Multi_Store_Stock_Approvals::STATUS_APPLIED, $message, $user_id);
+            return true;
+        }
+
+        $outcome = $this->return_stock($store_url, $order_id, $lines, $approval_id);
+        if ($outcome['status'] !== WC_Multi_Store_Stock_Approvals::STATUS_APPLIED) {
+            return $fail($outcome['message'], 'return_failed', $outcome['status']);
+        }
+        $this->approvals->transition($approval_id, WC_Multi_Store_Stock_Approvals::STATUS_PROCESSING, $outcome['status'], $outcome['message'], $user_id);
+        return true;
+    }
+
+    /**
+     * Discard a stock change that was waiting for approval
+     */
+    public function reject(int $approval_id, int $user_id = 0): true|WP_Error {
+        $row = $this->approvals->find($approval_id);
+        if ($row === null) {
+            return new WP_Error('approval_not_found', __('This stock change no longer exists.', 'multi-store-sync-for-woocommerce'));
+        }
+        $from = $row['status'];
+        if (!in_array($from, [WC_Multi_Store_Stock_Approvals::STATUS_PENDING, WC_Multi_Store_Stock_Approvals::STATUS_FAILED], true)
+            || !$this->approvals->transition($approval_id, $from, WC_Multi_Store_Stock_Approvals::STATUS_REJECTED, __('Rejected by an administrator.', 'multi-store-sync-for-woocommerce'), $user_id)) {
+            return new WP_Error('approval_not_pending', __('This stock change was already handled.', 'multi-store-sync-for-woocommerce'));
+        }
+
+        if ($row['action'] === WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT) {
+            // Later deliveries of the order must not deduct it, and a later return has nothing to give back.
+            $store_url = (string) $row['store_url'];
+            $order_id = (int) $row['remote_order_id'];
+            update_option(self::RECEIPT_PREFIX . md5($store_url . '|' . $order_id), ['state' => 'completed', 'deducted' => [], 'rejected' => true], false);
+            set_transient('wc_mss_wh_seen_' . md5($store_url . '|' . $order_id . '|' . $row['order_status']), 1, HOUR_IN_SECONDS);
+        }
+
+        return true;
     }
 
     private function duplicate_order_response(int $order_id): WP_REST_Response {
@@ -894,12 +1599,24 @@ class WC_Multi_Store_Webhook_Receiver {
                 return false;
             }
 
-            $receipt = ['state' => 'completed', 'deductions_uncertain' => $job['deductions_uncertain']];
-            if (!update_option($claim_key, $receipt, false) && get_option($claim_key) !== $receipt) {
-                return false;
+            // A returned order's job only queues stock; the order's receipt stays as it is.
+            if (($job['kind'] ?? 'order') === 'order') {
+                $receipt = [
+                    'state' => 'completed',
+                    'deductions_uncertain' => $job['deductions_uncertain'],
+                    'deducted' => self::lines_from_job($job),
+                ];
+                // A return approved while the stores were still being updated.
+                $current = get_option($claim_key, []);
+                if (is_array($current) && !empty($current['returned'])) {
+                    $receipt['returned'] = $current['returned'];
+                }
+                if (!update_option($claim_key, $receipt, false) && get_option($claim_key) !== $receipt) {
+                    return false;
+                }
+                set_transient($job['dedup_key'], 1, HOUR_IN_SECONDS);
             }
 
-            set_transient($job['dedup_key'], 1, HOUR_IN_SECONDS);
             delete_option($job_key);
             return true;
         } catch (\Throwable $e) {

@@ -38,6 +38,25 @@ class RemoteOrderSyncTest extends WC_Multi_Store_TestCase
         $this->assertEmpty($result);
     }
 
+    public function test_each_import_tells_the_order_reconciliation(): void
+    {
+        Functions\when('get_option')->alias(fn($opt, $default = false) => $opt === 'wc_multi_store_sync_stores'
+            ? ['https://child.example' => ['status' => 'active', 'consumer_key' => 'ck', 'consumer_secret' => 'cs']]
+            : $default);
+        WC_Multi_Store_Settings::clear_static_cache();
+        $sync = Mockery::mock(WC_Multi_Store_Remote_Order_Sync::class)->makePartial();
+        $sync->shouldReceive('sync_store_orders')->once()->andReturn(['success' => true, 'created' => 2]);
+        $announced = [];
+        Functions\when('do_action')->alias(function (string $hook, ...$args) use (&$announced) {
+            $announced[] = [$hook, ...$args];
+        });
+
+        $results = $sync->sync_all_stores();
+
+        $this->assertSame([['wc_mss_remote_orders_synced', $results]], $announced);
+        WC_Multi_Store_Settings::clear_static_cache();
+    }
+
     public function test_prepare_order_data_basic_structure(): void
     {
         $sync = new WC_Multi_Store_Remote_Order_Sync();

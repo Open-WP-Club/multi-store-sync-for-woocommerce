@@ -142,11 +142,20 @@ class WC_Multi_Store_Config_Manager {
                 'webhook_secret' => '',
                 'trigger_statuses' => [],
                 'allow_negative_stock' => false,
+                'deduction_mode' => 'manual',
+                'restock_mode' => 'manual',
+                'restock_statuses' => WC_Multi_Store_Webhook_Receiver::DEFAULT_RESTOCK_STATUSES,
                 'auto_verify' => false,
                 'webhook_log_retention_days' => 90,
             ]);
             if (($config['webhook_settings']['webhook_secret'] ?? null) === self::REDACTED || !isset($webhook['webhook_secret'])) {
                 $webhook['webhook_secret'] = $existing_webhook['webhook_secret'] ?? wp_generate_password(32, false);
+            }
+            if (isset($webhook['restock_statuses'])) {
+                $webhook['restock_statuses'] = array_values(array_intersect(
+                    array_filter((array) $webhook['restock_statuses'], 'is_string'),
+                    WC_Multi_Store_Webhook_Receiver::RESTOCK_STATUS_OPTIONS
+                ));
             }
             if (isset($webhook['webhook_log_retention_days'])) {
                 $webhook['webhook_log_retention_days'] = max(30, min(180, (int) $webhook['webhook_log_retention_days']));

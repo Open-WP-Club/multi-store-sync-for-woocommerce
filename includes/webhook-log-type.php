@@ -18,6 +18,8 @@ enum WC_Multi_Store_Webhook_Log_Type: string {
     case VALIDATION_ERROR = 'validation_error';
     case PRODUCT_NOT_FOUND = 'product_not_found';
     case RATE_LIMITED = 'rate_limited';
+    case APPROVAL_PENDING = 'approval_pending';
+    case STOCK_RESTORED = 'stock_restored';
 
     /**
      * Human-readable label for this log type
@@ -32,6 +34,8 @@ enum WC_Multi_Store_Webhook_Log_Type: string {
             self::VALIDATION_ERROR => __('Validation error', 'multi-store-sync-for-woocommerce'),
             self::PRODUCT_NOT_FOUND => __('Product not found', 'multi-store-sync-for-woocommerce'),
             self::RATE_LIMITED => __('Rate limited', 'multi-store-sync-for-woocommerce'),
+            self::APPROVAL_PENDING => __('Waiting for approval', 'multi-store-sync-for-woocommerce'),
+            self::STOCK_RESTORED => __('Stock returned', 'multi-store-sync-for-woocommerce'),
         };
     }
 }

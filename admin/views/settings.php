@@ -634,6 +634,54 @@ if (!defined('ABSPATH')) {
 
                 <tr>
                     <th scope="row">
+                        <label for="deduction_mode"><?php esc_html_e('New Orders', 'multi-store-sync-for-woocommerce'); ?></label>
+                    </th>
+                    <td>
+                        <?php $deduction_mode = WC_Multi_Store_Webhook_Receiver::deduction_mode($webhook_settings); ?>
+                        <select name="deduction_mode" id="deduction_mode">
+                            <option value="manual" <?php selected($deduction_mode, 'manual'); ?>><?php esc_html_e('Wait for my approval', 'multi-store-sync-for-woocommerce'); ?></option>
+                            <option value="auto" <?php selected($deduction_mode, 'auto'); ?>><?php esc_html_e('Deduct stock automatically', 'multi-store-sync-for-woocommerce'); ?></option>
+                        </select>
+                        <p class="description">
+                            <?php esc_html_e('An order from a remote store waits under Stock Approvals until you approve it. Until then the other stores still sell the old stock, so a product can sell more than you have. Orders the webhook missed always wait, whichever you choose.', 'multi-store-sync-for-woocommerce'); ?>
+                        </p>
+                    </td>
+                </tr>
+
+                <tr>
+                    <th scope="row">
+                        <label for="restock_mode"><?php esc_html_e('Cancelled and Refunded Orders', 'multi-store-sync-for-woocommerce'); ?></label>
+                    </th>
+                    <td>
+                        <?php $restock_mode = WC_Multi_Store_Webhook_Receiver::restock_mode($webhook_settings); ?>
+                        <select name="restock_mode" id="restock_mode">
+                            <option value="manual" <?php selected($restock_mode, 'manual'); ?>><?php esc_html_e('Wait for my approval', 'multi-store-sync-for-woocommerce'); ?></option>
+                            <option value="off" <?php selected($restock_mode, 'off'); ?>><?php esc_html_e('Do not return stock', 'multi-store-sync-for-woocommerce'); ?></option>
+                        </select>
+                        <p class="description">
+                            <?php esc_html_e('Returns always wait for your approval. This covers cancellations, full refunds and partial refunds. Only what the order took from stock is returned, never more. A return for an order from before version 6.0.0 shows the quantities from the order, because the plugin did not record what it took.', 'multi-store-sync-for-woocommerce'); ?>
+                        </p>
+                        <?php
+                        $restock_labels = [
+                            'cancelled' => __('Cancelled', 'multi-store-sync-for-woocommerce'),
+                            'refunded' => __('Refunded', 'multi-store-sync-for-woocommerce'),
+                            'failed' => __('Failed', 'multi-store-sync-for-woocommerce'),
+                        ];
+                        $selected_restock = is_array($webhook_settings['restock_statuses'] ?? null) ? $webhook_settings['restock_statuses'] : WC_Multi_Store_Webhook_Receiver::DEFAULT_RESTOCK_STATUSES;
+                        foreach ($restock_labels as $status => $label): ?>
+                            <label class="wc-mss-field-label">
+                                <input type="checkbox" name="restock_statuses[]" value="<?php echo esc_attr($status); ?>" <?php checked(in_array($status, $selected_restock, true)); ?>>
+                                <?php echo esc_html($label); ?>
+                            </label>
+                        <?php endforeach; ?>
+                        <p class="description">
+                            <?php esc_html_e('Order statuses that return stock. The remote store must send the "Order updated" webhook for these to arrive.', 'multi-store-sync-for-woocommerce'); ?>
+                        </p>
+                    </td>
+                </tr>
+
+                <tr>
+                    <th scope="row">
                         <label for="auto_verify"><?php esc_html_e('Auto-Verify Stock', 'multi-store-sync-for-woocommerce'); ?></label>
                     </th>
                     <td>
@@ -947,6 +995,11 @@ if (!defined('ABSPATH')) {
                                 <input type="checkbox" name="email_low_stock_enabled" value="1"
                                        <?php checked(!empty($email_settings['low_stock_enabled'])); ?>>
                                 <?php esc_html_e('Low stock alerts (once per day)', 'multi-store-sync-for-woocommerce'); ?>
+                            </label>
+                            <label class="wc-mss-field-label">
+                                <input type="checkbox" name="email_stock_approval_enabled" value="1"
+                                       <?php checked(!empty($email_settings['stock_approval_enabled'])); ?>>
+                                <?php esc_html_e('Stock changes waiting for approval (at most once an hour)', 'multi-store-sync-for-woocommerce'); ?>
                             </label>
                             <label class="wc-mss-field-label">
                                 <input type="checkbox" name="email_daily_summary_enabled" value="1"

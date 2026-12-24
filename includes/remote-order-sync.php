@@ -113,6 +113,9 @@ class WC_Multi_Store_Remote_Order_Sync {
             }
         }
 
+        // Lets the order reconciliation compare the fresh orders with what the webhook handled.
+        do_action('wc_mss_remote_orders_synced', $results);
+
         return $results;
     }
 

@@ -19,6 +19,8 @@ $product->save();
 update_option('wc_multi_store_sync_webhook_settings', [
     'enabled' => true, 'webhook_secret' => 'disposable-integration-secret',
     'trigger_statuses' => ['processing', 'completed'], 'allow_negative_stock' => false,
+    // The deduction pipeline itself is tested here; approvals are tested below.
+    'deduction_mode' => 'auto',
 ]);
 WC_Multi_Store_Settings::clear_static_cache();
 $_SERVER['REMOTE_ADDR'] = '192.0.2.1';
@@ -120,3 +122,85 @@ try {
     WC_Multi_Store_Settings::clear_static_cache();
 }
 WP_CLI::success('webhook: partial queue failure recovered without deducting stock twice');
+
+// Stock approvals on a real database: returns wait and give back only what an
+// order took, once; partial refunds never return more; a waiting order touches
+// no stock until it is approved; the order import finds missed orders.
+$approvals = new WC_Multi_Store_Stock_Approvals();
+$stock = static fn (): int => (int) wc_get_product($product->get_id())->get_stock_quantity();
+$use_modes = static function (string $deduction, string $restock = 'manual'): void {
+    $settings = get_option('wc_multi_store_sync_webhook_settings');
+    update_option('wc_multi_store_sync_webhook_settings', ['deduction_mode' => $deduction, 'restock_mode' => $restock] + $settings);
+    WC_Multi_Store_Settings::clear_static_cache();
+};
+$receiver = WC_MSS()->webhook_receiver;
+mss_security_check($receiver instanceof WC_Multi_Store_Webhook_Receiver, 'The plugin did not keep its webhook receiver');
+$deliver_with_refunds = static function (int $order_id, string $status, array $refunds) {
+    $body = wp_json_encode([
+        'id' => $order_id, 'status' => $status, 'refunds' => $refunds,
+        'line_items' => [['sku' => 'MSS-SECURITY-STOCK', 'quantity' => 3]],
+    ]);
+    $request = new WP_REST_Request('POST', '/wc-multi-store-sync/v1/webhook/order');
+    $request->set_header('content-type', 'application/json');
+    $request->set_header('x-wc-webhook-signature', base64_encode(hash_hmac('sha256', $body, 'disposable-integration-secret', true)));
+    $request->set_query_params(['store_url' => 'http://target']);
+    $request->set_body($body);
+    return rest_do_request($request);
+};
+
+$use_modes('auto');
+$before = $stock();
+$deliver(601, 'http://target');
+mss_security_check($stock() === $before - 3, 'Automatic deduction failed');
+$returned = $deliver(601, 'http://target', 'cancelled');
+mss_security_check(!empty($returned->get_data()['awaiting_approval']) && $stock() === $before - 3, 'A return did not wait for approval');
+$row = $approvals->find_for_order('http://target', 601, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK);
+mss_security_check(($row['lines'][0]['quantity'] ?? 0) === 3, 'The return did not offer what the order took');
+mss_security_check($receiver->approve($row['id'], 1) === true && $stock() === $before, 'Approving the return did not give the stock back');
+$again = $deliver(601, 'http://target', 'cancelled');
+mss_security_check(!empty($again->get_data()['duplicate']) && $stock() === $before, 'A second cancellation returned stock again');
+
+// Partial refunds read their products from the remote store; the fixture store answers here.
+$answer_refund = static function ($preempt, array $args, string $url) {
+    if (!str_contains($url, '/orders/602/refunds/')) {
+        return $preempt;
+    }
+    return ['headers' => [], 'body' => wp_json_encode(['line_items' => [['sku' => 'MSS-SECURITY-STOCK', 'quantity' => -2]]]), 'response' => ['code' => 200, 'message' => 'OK'], 'cookies' => [], 'filename' => null];
+};
+add_filter('pre_http_request', $answer_refund, 10, 3);
+try {
+    $deliver(602, 'http://target');
+    $deliver_with_refunds(602, 'completed', [['id' => 81], ['id' => 82]]);
+    $first = $approvals->find_for_order('http://target', 602, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, 81);
+    $second = $approvals->find_for_order('http://target', 602, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK, 82);
+    mss_security_check(($first['status'] ?? '') === 'pending' && ($second['lines'][0]['quantity'] ?? 0) === 2, 'Partial refunds were not recorded for approval');
+    mss_security_check($receiver->approve($first['id'], 1) === true && $receiver->approve($second['id'], 1) === true, 'Approving partial refunds failed');
+    mss_security_check($stock() === $before, 'Two refunds of 2 returned more than the 3 the order took');
+} finally {
+    remove_filter('pre_http_request', $answer_refund, 10);
+}
+
+$use_modes('manual');
+$waiting = $deliver(603, 'http://target');
+mss_security_check(!empty($waiting->get_data()['awaiting_approval']) && $stock() === $before, 'A waiting order changed stock');
+$row = $approvals->find_for_order('http://target', 603, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT);
+mss_security_check(($row['status'] ?? '') === 'pending' && WC_Multi_Store_Stock_Approvals::waiting_count() >= 1, 'The waiting order was not recorded');
+mss_security_check($receiver->approve($row['id'], 1) === true && $stock() === $before - 3, 'Approving did not deduct the stock');
+mss_security_check(is_wp_error($receiver->approve($row['id'], 1)) && $stock() === $before - 3, 'A second approval deducted again');
+$deliver(603, 'http://target', 'refunded');
+$return_row = $approvals->find_for_order('http://target', 603, WC_Multi_Store_Stock_Approvals::ACTION_RESTOCK);
+mss_security_check($receiver->reject($return_row['id'], 1) === true && $stock() === $before - 3, 'Rejecting the return changed stock');
+
+$deliver(604, 'http://target');
+$deliver(604, 'http://target', 'cancelled');
+$dropped = $approvals->find_for_order('http://target', 604, WC_Multi_Store_Stock_Approvals::ACTION_DEDUCT);
+mss_security_check(($dropped['status'] ?? '') === 'rejected' && $stock() === $before - 3, 'Cancelling a waiting order did not drop its deduction');
+
+// An order the webhook never delivered, found by the order import.
+$use_modes('auto');
+mss_security_check($receiver->reconcile_order('http://target/', 605, 'processing', [['sku' => 'MSS-SECURITY-STOCK', 'quantity' => 1]]) === 'deduct', 'A missed order was not recorded');
+mss_security_check($stock() === $before - 3, 'A missed order changed stock before approval');
+$late = $deliver(605, 'http://target');
+mss_security_check(!empty($late->get_data()['duplicate']) && $stock() === $before - 3, 'A late webhook deducted a reconciled order');
+$use_modes('auto');
+WP_CLI::success('webhook: stock approvals, returns and partial refunds apply each order once');

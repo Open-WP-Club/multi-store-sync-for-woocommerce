@@ -48,6 +48,22 @@ foreach ($stores as $store) {
                     </td>
                 </tr>
                 <?php
+                $wc_mss_pending_approvals = WC_Multi_Store_Stock_Approvals::waiting_count();
+                ?>
+                <?php if ($wc_mss_pending_approvals > 0): ?>
+                <tr>
+                    <td><?php esc_html_e('Stock Approvals', 'multi-store-sync-for-woocommerce'); ?></td>
+                    <td>
+                        <a href="<?php echo esc_url(admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=stock-approvals')); ?>"><strong>
+                            <?php
+                            /* translators: %d: number of stock changes waiting for approval. */
+                            echo esc_html(sprintf(_n('%d order waiting for approval', '%d orders waiting for approval', $wc_mss_pending_approvals, 'multi-store-sync-for-woocommerce'), $wc_mss_pending_approvals));
+                            ?>
+                        </strong></a>
+                    </td>
+                </tr>
+                <?php endif; ?>
+                <?php
                 $wc_mss_problems = WC_Multi_Store_API_Monitor::get_problem_stores();
                 $wc_mss_api_url = admin_url('admin.php?page=wc-settings&tab=multi_store_sync&section=api-usage#wc-mss-store-status');
                 ?>
