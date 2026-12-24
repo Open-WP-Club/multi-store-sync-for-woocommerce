@@ -760,6 +760,19 @@ class WC_Multi_Store_Sync_Engine {
     }
 
     /**
+     * Reduce product text to what a store keeps of it: paragraph and line-break
+     * markup added by wpautop(), entity encoding added by kses and whitespace
+     * differences do not change the content.
+     */
+    private static function normalize_repair_text(mixed $value): string {
+        $text = str_replace(["\r\n", "\r"], "\n", is_scalar($value) ? (string) $value : '');
+        $text = (string) preg_replace('#</?p(?:\s[^>]*)?>|<br\s*/?>#i', ' ', $text);
+        $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = str_replace("\u{00A0}", ' ', $text);
+        return trim((string) preg_replace('/\s+/u', ' ', $text));
+    }
+
+    /**
      * Verify the remote write and commit the local state that depends on it
      *
      * @return array|null Failure result, or null on success
@@ -791,6 +804,7 @@ class WC_Multi_Store_Sync_Engine {
                 throw new \RuntimeException($verified_product->get_error_message());
             }
             if ($auto_resolve_conflict_id > 0) {
+                $edit_context_product = null;
                 foreach (array_intersect($primary_changed_fields, ['name', 'description', 'short_description', 'weight', 'categories']) as $field) {
                     if (!array_key_exists($field, $verified_product)) {
                         throw new \RuntimeException('Primary-wins repair verification failed: missing ' . $field);
@@ -808,6 +822,21 @@ class WC_Multi_Store_Sync_Engine {
                         $matches = $expected_ids === $actual_ids;
                     } elseif ($field === 'weight' && is_numeric($expected) && is_numeric($actual)) {
                         $matches = (float) $expected === (float) $actual;
+                    } elseif (in_array($field, ['name', 'description', 'short_description'], true)) {
+                        // The view-context GET returns descriptions through wpautop()
+                        // and do_shortcode(), and kses encodes entities on save, so
+                        // compare the text rather than the exact markup.
+                        $matches = self::normalize_repair_text($expected) === self::normalize_repair_text($actual);
+                        if (!$matches && $field !== 'name') {
+                            // Shortcodes expand in view context: re-read the stored value once.
+                            if ($edit_context_product === null) {
+                                $api_calls++;
+                                $edit_context_product = $api->get('products/' . $remote_product_id, ['context' => 'edit']);
+                            }
+                            if (is_array($edit_context_product) && array_key_exists($field, $edit_context_product)) {
+                                $matches = self::normalize_repair_text($expected) === self::normalize_repair_text($edit_context_product[$field]);
+                            }
+                        }
                     } else {
                         $matches = trim((string) $expected) === trim((string) $actual);
                     }

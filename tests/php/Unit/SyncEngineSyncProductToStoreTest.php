@@ -845,7 +845,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     public function test_primary_wins_keeps_conflict_open_when_remote_description_does_not_persist(): void
     {
-        $this->expectedReadbackCount = 2;
+        $this->expectedReadbackCount = 3; // conflict check, readback, edit-context re-read of the description
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
         $wpdb->prefix = 'wp_';
