@@ -466,7 +466,7 @@ class WC_Multi_Store_Sync_Engine {
         $primary_full_repair = false;
         $primary_changed_fields = [];
         if ($is_update && !$conflict_resolution) {
-            $conflict = $this->check_remote_conflict($api, $product, $store_url, $remote_product['id'], $sync_type, $primary_full_repair, $primary_changed_fields);
+            $conflict = $this->check_remote_conflict($api, $product, $store_url, $remote_product, $sync_type, $primary_full_repair, $primary_changed_fields);
             if (is_array($conflict)) {
                 return $conflict;
             }
@@ -650,17 +650,14 @@ class WC_Multi_Store_Sync_Engine {
      * @return array|int Skip result when the sync is blocked, otherwise the ID of
      *                   the conflict to close once the sync succeeds (0 if none)
      */
-    private function check_remote_conflict(WC_Multi_Store_API_Client $api, WC_Product $product, string $store_url, $remote_id, string $sync_type, bool &$primary_full_repair, array &$primary_changed_fields): array|int {
+    private function check_remote_conflict(WC_Multi_Store_API_Client $api, WC_Product $product, string $store_url, array $remote_product, string $sync_type, bool &$primary_full_repair, array &$primary_changed_fields): array|int {
         // Conflict detection: flag remote edits made outside this sync since our
         // last write, before we overwrite them. check_for_conflicts() gates on
         // its own (default-off) settings toggle before doing anything else, so
         // this is a no-op for stores that haven't enabled it.
-        // ponytail: re-fetches the remote product via a second API call instead
-        // of reusing $remote_product above — only costs anything once a store
-        // opts into the toggle, so not worth plumbing the already-fetched data
-        // through for a feature that's off by default.
+        // The engine looks the product up fresh, so reuse it instead of a second GET.
         $auto_resolve_conflict_id = 0;
-        $conflict_result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($api, $remote_id, $product->get_id(), $store_url);
+        $conflict_result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($api, (int) $remote_product['id'], $product->get_id(), $store_url, $remote_product);
         if (!empty($conflict_result['error']) && WC_Multi_Store_Settings::is_primary_authoritative()) {
             return ['success' => false, 'message' => 'Primary-wins remote check failed: ' . $conflict_result['error']];
         }

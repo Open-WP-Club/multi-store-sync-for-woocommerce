@@ -529,7 +529,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     public function test_conflict_detector_runs_when_enabled_on_update(): void
     {
-        $this->expectedReadbackCount = 2; // Conflict detection also reads by ID.
+        $this->expectedReadbackCount = 1; // Conflict detection reuses the product the lookup fetched.
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
         $wpdb->prefix = 'wp_';
@@ -689,7 +689,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     public function test_sync_proceeds_when_conflict_detected_and_action_is_warn(): void
     {
-        $this->expectedReadbackCount = 2;
+        $this->expectedReadbackCount = 1; // Conflict detection reuses the lookup result.
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
         $wpdb->prefix = 'wp_';
@@ -763,7 +763,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     public function test_primary_wins_overrides_block_and_closes_the_conflict_after_the_sync_succeeds(): void
     {
-        $this->expectedReadbackCount = 2;
+        $this->expectedReadbackCount = 1; // Conflict detection reuses the lookup result.
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
         $wpdb->prefix = 'wp_';
@@ -845,7 +845,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     public function test_primary_wins_keeps_conflict_open_when_remote_description_does_not_persist(): void
     {
-        $this->expectedReadbackCount = 3; // conflict check, readback, edit-context re-read of the description
+        $this->expectedReadbackCount = 2; // readback, edit-context re-read of the description
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
         $wpdb->prefix = 'wp_';
@@ -895,7 +895,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         Functions\when('wp_remote_get')->alias(function ($url) {
             return $this->readbackResponse($url) ?? [
                 'response' => ['code' => 200],
-                'body' => json_encode([['id' => 555, 'sku' => 'SKU-1']]),
+                'body' => json_encode([$this->readbackFixture]), // A real SKU search returns full products.
             ];
         });
         $put_calls = 0;

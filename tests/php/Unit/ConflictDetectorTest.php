@@ -189,6 +189,38 @@ class ConflictDetectorTest extends WC_Multi_Store_TestCase
         $this->assertSame($product, $result['remote_data']);
     }
 
+    public function test_check_reuses_a_product_that_was_already_fetched(): void
+    {
+        Functions\when('get_option')
+            ->alias(fn($key, $default = null) => $key === 'wc_mss_conflict_settings' ? ['enabled' => true] : ($default ?? []));
+
+        $client = new class extends WC_Multi_Store_API_Client {
+            public int $calls = 0;
+            public function __construct() {} // skip parent
+            public function get_product(int $product_id): array|\WP_Error
+            {
+                $this->calls++;
+                return ['id' => $product_id, 'name' => 'Fetched'];
+            }
+        };
+        $product = $this->makeProduct();
+
+        global $wpdb;
+        $wpdb         = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($sql, ...$args) => $sql);
+        $wpdb->shouldReceive('get_var')->andReturn(null);
+        $wpdb->shouldReceive('query')->andReturn(1);
+
+        $result = WC_Multi_Store_Conflict_Detector::check_for_conflicts($client, 123, 1, 'https://remote.store', $product);
+        $this->assertSame(0, $client->calls);
+        $this->assertSame($product, $result['remote_data']);
+
+        // A product with another ID is never trusted.
+        WC_Multi_Store_Conflict_Detector::check_for_conflicts($client, 123, 1, 'https://remote.store', $this->makeProduct(['id' => 999]));
+        $this->assertSame(1, $client->calls);
+    }
+
     public function test_check_no_conflict_when_hash_unchanged(): void
     {
         Functions\when('get_option')

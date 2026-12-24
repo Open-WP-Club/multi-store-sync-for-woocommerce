@@ -207,20 +207,24 @@ class WC_Multi_Store_Conflict_Detector {
      * @param int $remote_product_id Remote product ID
      * @param int $local_product_id Local product ID
      * @param string $store_url Remote store URL
+     * @param array|null $remote_product The product as just fetched from the remote store, to save a second GET
      * @return array{has_conflict: bool, changed_fields: array, remote_data: array|null, conflict_id?: int, baseline_missing?: bool, error?: string}
      */
     public static function check_for_conflicts(
         WC_Multi_Store_API_Client $client,
         int $remote_product_id,
         int $local_product_id,
-        string $store_url
+        string $store_url,
+        ?array $remote_product = null
     ): array {
         $settings = self::get_settings();
         if (empty($settings['enabled'])) {
             return ['has_conflict' => false, 'changed_fields' => [], 'remote_data' => null];
         }
 
-        $remote_product = $client->get_product($remote_product_id);
+        if ($remote_product === null || filter_var($remote_product['id'] ?? null, FILTER_VALIDATE_INT) !== $remote_product_id) {
+            $remote_product = $client->get_product($remote_product_id);
+        }
         if (is_wp_error($remote_product)) {
             return ['has_conflict' => false, 'changed_fields' => [], 'remote_data' => null, 'error' => $remote_product->get_error_message()];
         }
