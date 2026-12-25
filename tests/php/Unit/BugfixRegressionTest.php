@@ -21,6 +21,8 @@ use Brain\Monkey\Functions;
 
 class BugfixRegressionTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     /** @var list<array{0: int, 1: string, 2: int}> add_product() calls recorded by recordingQueue(). */
     private array $queued = [];
 
@@ -142,6 +144,8 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
         $original_qm = $this->recordingQueue();
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_status')->andReturn('publish');
         $product->shouldReceive('get_id')->andReturn(300);
         $product->shouldReceive('get_stock_quantity')->andReturn(4);
@@ -220,6 +224,7 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
     public function test_variation_data_clears_sale_price_when_not_on_sale(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_sku')->andReturn('VAR-123');
         $variation->shouldReceive('get_regular_price')->andReturn('50.00');
         $variation->shouldReceive('is_on_sale')->andReturn(false);
@@ -241,6 +246,7 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
     public function test_variation_data_sends_sale_price_when_on_sale(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_sku')->andReturn('VAR-123');
         $variation->shouldReceive('get_regular_price')->andReturn('50.00');
         $variation->shouldReceive('is_on_sale')->andReturn(true);
@@ -437,6 +443,7 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
 
         // Create a variation product that returns a valid parent
         $variation = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('is_type')->with('variation')->andReturn(true);
         $variation->shouldReceive('get_parent_id')->andReturn(0);
         $variation->shouldReceive('get_sku')->andReturn('VAR-SKU');
@@ -546,6 +553,8 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
         $variation_ids = range(1, 120);
 
         $variation = \Mockery::mock('WC_Product_Variation');
+
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_sku')->andReturn('VAR-SKU');
         $variation->shouldReceive('get_image_id')->andReturn(0);
 
@@ -560,6 +569,8 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
         $synchronizer = new WC_Multi_Store_Variation_Synchronizer($extractor, $transformer);
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('is_type')->with('variable')->andReturn(true);
         $product->shouldReceive('get_children')->andReturn($variation_ids);
 
@@ -687,6 +698,7 @@ class BugfixRegressionTest extends WC_Multi_Store_TestCase
 
         $options = array_merge($defaults, $options);
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
 
         $product->shouldReceive('get_id')->andReturn($options['id']);
         $product->shouldReceive('get_regular_price')->andReturn($options['regular_price']);

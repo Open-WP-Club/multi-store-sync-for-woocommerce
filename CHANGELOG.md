@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.2.0
+
+- Sync upsells, cross-sells and the products of a grouped product. They are found on each remote store by SKU; a linked product without an SKU, or not on the remote store yet, is left out until the next full sync. If the remote store cannot be asked, its links are left as they are.
+- Keep global attributes global on remote stores. They were sent by name only, which WooCommerce saves as a custom attribute of the product, so remote attribute filters did not find those products. They are now sent with the remote store's attribute ID, matched by slug (or by the new name when the per-store attribute mapping renames them); a global attribute the remote store does not have is created there. Products and their variations switch over on their next full sync. A sync stops with an error if the remote store's attributes cannot be read, rather than sending them as custom ones.
+- Sync brands (WooCommerce 9.6 and later), matched on each remote store by slug. A brand missing there is created, with its parent brands, when category auto-create is on, and left out otherwise. A product without brands clears the remote brands. Remote stores without brands are skipped.
+- Send more of each product on a full sync: sold individually, purchase note, menu order, reviews allowed, low stock threshold, GTIN/EAN (WooCommerce 9.2 and later), the link and button text of external products, image titles and alt text, and the order of attributes.
+- Send each variation's own description, weight, dimensions, shipping class, tax class, backorders, low stock threshold, menu order, enabled status, GTIN, virtual and downloadable settings, and its sale dates.
+- Send a sale scheduled for later with its dates, instead of clearing it on the remote store until it starts.
+- Clear on the remote store what was removed locally: weight, dimensions, shipping class, low stock threshold, all categories, all tags, all attributes, default attributes, a variation's image, and the virtual and downloadable ticks. Backorders are sent even when stock is not managed.
+- Fix Primary Site Wins failing every time with "Primary-wins repair verification failed for description" for products whose description has a video embed (`<iframe>`), a `<style>` or `<script>` block, a form, an SVG or event attributes. WooCommerce's REST API removes these when it saves a description, so the check after the sync never matched and the conflict stayed open. The check now expects what WooCommerce keeps. The remote copies still have no embeds, as before.
+- Fix moving a product to the trash, which never reached the remote stores. The trashed product was already in the trash when the plugin looked it up, so its deletion was not queued.
+- Fix restoring a product from the trash, which left the remote copy in the remote trash. The remote product is now looked up in the trash, where WooCommerce keeps it out of ordinary searches.
+- Fix permanent deletion of a product that was already in the remote trash, which left it there. With deletion mode "Delete permanently" it is now found in the remote trash and deleted.
+- Fix "Delete permanently" and "Empty trash" in the product list, which never deleted the remote copies. WordPress deletes products there without the WooCommerce hook the plugin listened for.
+- Fix deleting a variation, which never deleted the remote variation. The variation was already gone when the plugin read its SKU and parent.
+- Fix `wp mss stores test`, which stopped with a fatal error. It now runs the store health check.
+- Fix `wp mss sync --category=… --no-children`, which WP-CLI rejected, and `wp mss sync --store=…`, which queued the products for every store instead of that one.
+- Fix `--yes` on `wp mss queue clear`, `wp mss dlq retry`, `wp mss dlq clear` and `wp mss config import`. WP-CLI rejected it, so these commands could not run from cron or scripts.
+
 ## 6.1.1
 
 - Fix the Store Health Alert email, which was never sent. It read settings the email page does not save. It now goes to the address under **Settings → Email Notifications** when a remote store fails three health checks in a row, if email notifications and **API error and store health alerts** are on.

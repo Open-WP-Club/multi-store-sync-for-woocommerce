@@ -8,6 +8,8 @@ use Brain\Monkey\Functions;
 
 class ProductExtractorTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     /**
      * @var WC_Multi_Store_Product_Extractor
      */
@@ -60,6 +62,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
         $options = array_merge($defaults, $options);
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_id')->andReturn($options['id']);
         $product->shouldReceive('get_name')->andReturn($options['name']);
         $product->shouldReceive('get_slug')->andReturn($options['slug']);
@@ -96,7 +100,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
         $product->shouldReceive('is_downloadable')->andReturn(false);
         $product->shouldReceive('is_virtual')->andReturn(false);
 
-        return $product;
+        return $this->allowFullProductFields($product);
     }
 
     /**
@@ -277,29 +281,18 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     }
 
     /**
-     * Test get_full_product_data without weight
+     * A weight or dimensions removed locally must be cleared on the remote
+     * store, so they are sent as empty strings instead of being left out.
      */
-    public function test_get_full_product_data_no_weight(): void
+    public function test_get_full_product_data_sends_empty_weight_and_dimensions_to_clear_them(): void
     {
         $product = $this->create_mock_product(array(
             'has_weight' => false,
-        ));
-
-        Functions\expect('get_transient')
-            ->andReturn(array());
-
-        $data = $this->extractor->get_full_product_data($product);
-
-        $this->assertArrayNotHasKey('weight', $data);
-    }
-
-    /**
-     * Test get_full_product_data without dimensions
-     */
-    public function test_get_full_product_data_no_dimensions(): void
-    {
-        $product = $this->create_mock_product(array(
+            'weight' => '',
             'has_dimensions' => false,
+            'length' => '',
+            'width' => '',
+            'height' => '',
         ));
 
         Functions\expect('get_transient')
@@ -307,7 +300,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
 
         $data = $this->extractor->get_full_product_data($product);
 
-        $this->assertArrayNotHasKey('dimensions', $data);
+        $this->assertSame('', $data['weight']);
+        $this->assertSame(array('length' => '', 'width' => '', 'height' => ''), $data['dimensions']);
     }
 
     /**
@@ -381,11 +375,16 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
             ->with(123)
             ->andReturn('https://example.com/image.jpg');
 
+        Functions\expect('get_the_title')->once()->with(123)->andReturn('Red mug');
+        Functions\expect('get_post_meta')->once()->with(123, '_wp_attachment_image_alt', true)->andReturn('A red mug on a table');
+
         $result = $this->extractor->format_images($product);
 
         $this->assertCount(1, $result);
         $this->assertEquals('https://example.com/image.jpg', $result[0]['src']);
         $this->assertEquals(0, $result[0]['position']);
+        $this->assertSame('Red mug', $result[0]['name']);
+        $this->assertSame('A red mug on a table', $result[0]['alt']);
     }
 
     /**
@@ -414,6 +413,9 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
                 'https://example.com/image2.jpg',
                 'https://example.com/image3.jpg',
             ));
+
+        Functions\when('get_the_title')->justReturn('');
+        Functions\when('get_post_meta')->justReturn('');
 
         $result = $this->extractor->format_images($product);
 
@@ -724,6 +726,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
         $product = $this->create_mock_product(array('id' => 123));
 
         $attribute = \Mockery::mock('WC_Product_Attribute');
+
+        $attribute->shouldReceive('get_position')->andReturn(0)->byDefault();
         $attribute->shouldReceive('get_name')->andReturn('pa_color');
         $attribute->shouldReceive('get_options')->andReturn(array(10, 20));
         $attribute->shouldReceive('get_visible')->andReturn(true);
@@ -806,6 +810,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
         $options = array_merge($defaults, $options);
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_id')->andReturn($options['id']);
         $product->shouldReceive('get_name')->andReturn($options['name']);
         $product->shouldReceive('get_slug')->andReturn($options['slug']);
@@ -865,6 +871,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     public function test_format_variation_attributes(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_variation_attributes')->andReturn(array(
             'attribute_pa_color' => 'red',
             'attribute_pa_size'  => 'large',
@@ -903,6 +910,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     public function test_format_variation_attributes_custom(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_variation_attributes')->andReturn(array(
             'attribute_material' => 'Cotton',
         ));
@@ -925,6 +933,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     public function test_build_variation_data(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_sku')->andReturn('VAR-SKU');
         $variation->shouldReceive('get_regular_price')->andReturn('50.00');
         $variation->shouldReceive('is_on_sale')->andReturn(false);
@@ -959,6 +968,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     public function test_build_variation_data_with_sale(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_sku')->andReturn('VAR-SKU');
         $variation->shouldReceive('get_regular_price')->andReturn('100.00');
         $variation->shouldReceive('is_on_sale')->andReturn(true);
@@ -1039,7 +1049,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
         ]);
 
         $this->assertCount(2, $result);
-        $this->assertEquals(['name' => 'Color', 'option' => 'Blue'], $result[0]);
+        $this->assertEquals(['name' => 'Color', 'option' => 'Blue', '_taxonomy' => 'pa_color'], $result[0]);
         $this->assertEquals(['name' => 'finish', 'option' => 'Matte'], $result[1]);
     }
 
@@ -1062,7 +1072,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     }
 
     /**
-     * Variable product with empty default_attributes does not include the key
+     * Variable product with no default attributes sends an empty list, so
+     * defaults removed locally are removed on the remote store too
      */
     public function test_get_full_product_data_variable_product_empty_default_attributes(): void
     {
@@ -1072,7 +1083,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
 
         $data = $this->extractor->get_full_product_data($product);
 
-        $this->assertArrayNotHasKey('default_attributes', $data);
+        $this->assertSame([], $data['default_attributes']);
+        $this->assertSame([], $data['attributes']);
     }
 
     /**
@@ -1095,7 +1107,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
 
         $this->assertArrayHasKey('default_attributes', $data);
         $this->assertCount(1, $data['default_attributes']);
-        $this->assertEquals(['name' => 'Color', 'option' => 'Red'], $data['default_attributes'][0]);
+        $this->assertEquals(['name' => 'Color', 'option' => 'Red', '_taxonomy' => 'pa_color'], $data['default_attributes'][0]);
     }
 
     /**
@@ -1104,6 +1116,7 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
     public function test_build_variation_data_with_image(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_sku')->andReturn('VAR-SKU');
         $variation->shouldReceive('get_regular_price')->andReturn('50.00');
         $variation->shouldReceive('is_on_sale')->andReturn(false);
@@ -1121,6 +1134,8 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
         Functions\expect('set_transient')
             ->andReturn(true);
 
+        Functions\when('get_post_meta')->justReturn('Blue mug');
+
         Functions\expect('wp_get_attachment_url')
             ->once()
             ->with(789)
@@ -1130,5 +1145,6 @@ class ProductExtractorTest extends WC_Multi_Store_TestCase
 
         $this->assertArrayHasKey('image', $result);
         $this->assertEquals('https://example.com/variation-image.jpg', $result['image']['src']);
+        $this->assertSame('Blue mug', $result['image']['alt']);
     }
 }

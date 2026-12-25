@@ -159,7 +159,7 @@ class QueueManagerTest extends WC_Multi_Store_TestCase
         $method = $reflection->getMethod('add_product');
 
         $params = $method->getParameters();
-        $this->assertCount(4, $params); // product_id, trigger, priority, sync_type_override
+        $this->assertCount(5, $params); // product_id, trigger, priority, sync_type_override, only_store
 
         // Verify priority parameter has default value
         $this->assertEquals(WC_Multi_Store_Queue_Manager::PRIORITY_LOW, $params[2]->getDefaultValue());

@@ -5,6 +5,8 @@ export WC_MSS_PHP_VERSION="${WC_MSS_PHP_VERSION:-8.5}"
 export WC_MSS_CACHE_MODE="${WC_MSS_CACHE_MODE:-none}"
 case "$WC_MSS_PHP_VERSION" in 8.3|8.4|8.5) ;; *) echo 'Supported PHP versions: 8.3, 8.4, 8.5' >&2; exit 1 ;; esac
 case "$WC_MSS_CACHE_MODE" in none|redis) ;; *) echo 'Supported cache modes: none, redis' >&2; exit 1 ;; esac
+only="${WC_MSS_ONLY:-}"
+case "$only" in ''|product-fields|workflows) ;; *) echo 'WC_MSS_ONLY supports: product-fields, workflows' >&2; exit 1 ;; esac
 runtime_directory=$(mktemp -d "${TMPDIR:-/tmp}/wc-mss-runtime.XXXXXX")
 export WC_MSS_RUNTIME_PLUGIN="$runtime_directory/plugin"
 compose=(docker compose -p "wc-mss-test-$$" -f "$WC_MSS_REPO_ROOT/tests/integration/compose.yaml")
@@ -57,6 +59,8 @@ for site in source target; do
 scenario=wp-content/plugins/multi-store-sync-for-woocommerce/tests/integration/scenario.php
 wp target eval-file "$scenario" setup-target
 wp source eval-file "$scenario" setup-source
+# WC_MSS_ONLY=product-fields or WC_MSS_ONLY=workflows runs only that scenario (faster local runs).
+if [[ -z "$only" ]]; then
 for stage in create update delete; do
     wp source eval-file "$scenario" "$stage"
     # This disposable source has no production jobs. Run the real queue runner
@@ -78,3 +82,21 @@ wp source eval-file wp-content/plugins/multi-store-sync-for-woocommerce/tests/in
 wp source eval-file wp-content/plugins/multi-store-sync-for-woocommerce/tests/integration/http-security.php
 wp source eval-file wp-content/plugins/multi-store-sync-for-woocommerce/tests/integration/upgrade.php
 bash "$WC_MSS_REPO_ROOT/tests/integration/concurrency.sh" "${compose[@]}"
+fi
+# Everyday workflows: real-time sync, sync types, store rules, deletions,
+# failures, verification, conflicts, orphans, orders and the WP-CLI commands.
+if [[ -z "$only" || "$only" == workflows ]]; then
+    bash "$WC_MSS_REPO_ROOT/tests/integration/workflows.sh" "${compose[@]}"
+fi
+[[ -z "$only" || "$only" == product-fields ]] || exit 0
+# What a full product sync carries to a real WooCommerce store, and clears there.
+fields=wp-content/plugins/multi-store-sync-for-woocommerce/tests/integration/product-fields.php
+app_password=$(wp target eval-file "$fields" setup-target | sed -n 's/^APP_PASSWORD=//p')
+# WP-CLI runs as root; the web server must still be able to store uploaded images.
+"${compose[@]}" exec -T target sh -ec 'mkdir -p wp-content/uploads && chown -R www-data:www-data wp-content/uploads'
+[[ -n "$app_password" ]] || { echo 'No application password from the target store' >&2; exit 1; }
+wp source eval-file "$fields" setup-source "$app_password"
+wp source eval-file "$fields" sync
+wp target eval-file "$fields" verify-create
+wp source eval-file "$fields" clear
+wp target eval-file "$fields" verify-clear

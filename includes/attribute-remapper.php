@@ -238,11 +238,11 @@ class WC_Multi_Store_Attribute_Remapper {
             $value_mappings = self::get_value_mappings($store_url, $local_name);
             $remote_value = self::find_value_mapping($value, $value_mappings) ?? $value;
 
-            $remapped_attrs[] = [
+            $remapped_attrs[] = array_merge($attr, [
                 'id' => $attr['id'] ?? 0,
                 'name' => $remote_name,
                 'option' => $remote_value,
-            ];
+            ]);
         }
 
         $variation_data['attributes'] = $remapped_attrs;
@@ -277,11 +277,11 @@ class WC_Multi_Store_Attribute_Remapper {
             $value_mappings = self::get_value_mappings($store_url, $local_name);
             $remote_value = self::find_value_mapping($value, $value_mappings) ?? $value;
 
-            $remapped[] = [
+            $remapped[] = array_merge($attr, [
                 'id' => $attr['id'] ?? 0,
                 'name' => $remote_name,
                 'option' => $remote_value,
-            ];
+            ]);
         }
 
         $product_data['default_attributes'] = $remapped;

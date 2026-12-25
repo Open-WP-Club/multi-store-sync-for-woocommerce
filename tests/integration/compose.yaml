@@ -53,3 +53,8 @@ services:
     environment:
       <<: *wp-environment
       WORDPRESS_DB_NAME: target
+    networks:
+      default:
+        # A .test host passes the plugin's HTTPS rule for development stores
+        # (the workflows scenario imports a config that holds this store).
+        aliases: [target.test]

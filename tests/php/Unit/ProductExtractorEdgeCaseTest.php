@@ -11,6 +11,8 @@ use Brain\Monkey\Functions;
 
 class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     private WC_Multi_Store_Product_Extractor $extractor;
 
     protected function setUp(): void
@@ -157,6 +159,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_format_images_rejects_null_urls(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_image_id')->andReturn(1);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([2, 3]);
 
@@ -171,6 +174,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_format_images_with_no_image(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_image_id')->andReturn(0);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([]);
 
@@ -183,6 +187,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_format_images_rejects_partial_gallery(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_image_id')->andReturn(1);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([2, 3]);
 
@@ -192,6 +197,9 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
             if ($id === 2) return false; // Deleted attachment
             return "https://example.com/image-$id.jpg";
         });
+
+        Functions\when('get_the_title')->justReturn('');
+        Functions\when('get_post_meta')->justReturn('');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Image attachment 2 has no usable URL');
@@ -203,6 +211,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_get_stock_data_with_null_stock_quantity(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('managing_stock')->andReturn(true);
         $product->shouldReceive('get_stock_quantity')->andReturn(null);
         $product->shouldReceive('get_stock_status')->andReturn('instock');
@@ -218,6 +227,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_get_price_data_with_empty_prices(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_regular_price')->andReturn('');
         $product->shouldReceive('is_on_sale')->andReturn(false);
 
@@ -230,6 +240,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_get_price_data_with_zero_price(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_regular_price')->andReturn('0');
         $product->shouldReceive('is_on_sale')->andReturn(false);
 
@@ -243,6 +254,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_build_product_data_quantity_only_type(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('managing_stock')->andReturn(true);
         $product->shouldReceive('get_stock_quantity')->andReturn(50);
         $product->shouldReceive('get_stock_status')->andReturn('instock');
@@ -307,6 +319,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_format_variation_attributes_term_not_found_falls_back_to_slug(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_variation_attributes')
             ->andReturn(['attribute_pa_color' => 'red']);
 
@@ -325,6 +338,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_format_variation_attributes_empty_value_skips_get_term_by(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_variation_attributes')
             ->andReturn(['attribute_pa_color' => '']);
 
@@ -342,6 +356,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
     public function test_format_variation_attributes_mixed_taxonomy_and_custom(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_variation_attributes')
             ->andReturn([
                 'attribute_pa_color'  => 'red',
@@ -358,13 +373,14 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
         $result = $this->extractor->format_variation_attributes($variation);
 
         $this->assertCount(2, $result);
-        $this->assertEquals(['name' => 'Color',    'option' => 'Red'],    $result[0]);
+        $this->assertEquals(['name' => 'Color',    'option' => 'Red', '_taxonomy' => 'pa_color'], $result[0]);
         $this->assertEquals(['name' => 'material', 'option' => 'Cotton'], $result[1]);
     }
 
     public function test_format_variation_attributes_term_wp_error_falls_back_to_slug(): void
     {
         $variation = \Mockery::mock('WC_Product_Variation');
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('get_variation_attributes')
             ->andReturn(['attribute_pa_color' => 'red']);
 

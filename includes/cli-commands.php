@@ -137,8 +137,8 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
      * [--category=<id_or_slug>]
      * : Sync all products in a category (and its children) by ID or slug.
      *
-     * [--no-children]
-     * : When using --category, skip child categories.
+     * [--[no-]children]
+     * : With --category, include products of child categories (default). Use --no-children to skip them.
      *
      * [--store=<url>]
      * : Sync only to a specific store URL.
@@ -179,6 +179,10 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
         $sync_type = $assoc_args['type'] ?? 'full_product';
         $dry_run = isset($assoc_args['dry-run']);
         $store_filter = $assoc_args['store'] ?? null;
+        if ($store_filter !== null && !WC_Multi_Store_Settings::get_store(rtrim($store_filter, '/'))) {
+            /* translators: Store URL. */
+            WP_CLI::error(sprintf(__('Store "%s" not found.', 'multi-store-sync-for-woocommerce'), $store_filter));
+        }
 
         // Determine products to sync
         $product_ids = [];
@@ -204,7 +208,8 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 /* translators: Category ID or slug. */
                 WP_CLI::error(sprintf(__('Category "%s" not found.', 'multi-store-sync-for-woocommerce'), $id_or_slug));
             }
-            $include_children = !isset($assoc_args['no-children']);
+            // WP-CLI reads --no-children as children=false.
+            $include_children = (bool) \WP_CLI\Utils\get_flag_value($assoc_args, 'children', true);
             $product_ids = WC_Multi_Store_Category_Sync::get_product_ids($term->term_id, $include_children);
             if (empty($product_ids)) {
                 /* translators: Category name. */
@@ -261,7 +266,8 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 $product_id,
                 'wp_cli',
                 WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL,
-                $sync_type
+                $sync_type,
+                $store_filter !== null ? rtrim($store_filter, '/') : null
             );
             $queued += $added;
             $progress->tick();
@@ -296,12 +302,15 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
      * [--verbose]
      * : Show per-item progress while processing.
      *
+     * [--yes]
+     * : Answer yes to the confirmation message.
+     *
      * ## EXAMPLES
      *
      *     wp mss queue status
      *     wp mss queue process --batch-size=50
      *     wp mss queue process --verbose
-     *     wp mss queue clear
+     *     wp mss queue clear --yes
      *     wp mss queue retry
      *
      * @subcommand queue
@@ -399,7 +408,7 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 break;
 
             case 'clear':
-                WP_CLI::confirm(__('Are you sure you want to clear the entire queue?', 'multi-store-sync-for-woocommerce'));
+                WP_CLI::confirm(__('Are you sure you want to clear the entire queue?', 'multi-store-sync-for-woocommerce'), $assoc_args);
                 $cleared = WC_MSS()->queue_manager->clear_queue();
                 /* translators: Number of queue items removed. */
                 WP_CLI::success(sprintf(__('Queue cleared. %s item(s) removed.', 'multi-store-sync-for-woocommerce'), $cleared ?: 0));
@@ -493,10 +502,11 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 /* translators: Store URL. */
                 WP_CLI::log(sprintf(__('Testing connection to %s...', 'multi-store-sync-for-woocommerce'), $store_url));
 
-                $result = WC_Multi_Store_Health_Check::check_store_connection($store_url, $store);
-                if (is_wp_error($result)) {
+                // Same check as the health check: records the result for the dashboard too.
+                $result = (new WC_Multi_Store_Health_Check())->check_and_update_store($store_url);
+                if (empty($result['healthy'])) {
                     /* translators: Connection error message. */
-                    WP_CLI::error(sprintf(__('Connection failed: %s', 'multi-store-sync-for-woocommerce'), $result->get_error_message()));
+                    WP_CLI::error(sprintf(__('Connection failed: %s', 'multi-store-sync-for-woocommerce'), $result['message'] ?? ''));
                 } else {
                     /* translators: Store URL. */
                     WP_CLI::success(sprintf(__('Connection to %s successful.', 'multi-store-sync-for-woocommerce'), $store_url));
@@ -663,11 +673,14 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
      * [--include-keys]
      * : Include API keys in export (they are excluded by default for security).
      *
+     * [--yes]
+     * : Answer yes to the confirmation message.
+     *
      * ## EXAMPLES
      *
      *     wp mss config export --file=config.json
      *     wp mss config export --file=config.json --include-keys
-     *     wp mss config import --file=config.json
+     *     wp mss config import --file=config.json --yes
      *
      * @subcommand config
      */
@@ -712,7 +725,7 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 WP_CLI::error(__('Invalid JSON in config file.', 'multi-store-sync-for-woocommerce'));
             }
 
-            WP_CLI::confirm(__('This will overwrite current settings. Continue?', 'multi-store-sync-for-woocommerce'));
+            WP_CLI::confirm(__('This will overwrite current settings. Continue?', 'multi-store-sync-for-woocommerce'), $assoc_args);
 
             $result = WC_Multi_Store_Config_Manager::import($config);
 
@@ -758,13 +771,16 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
      *   - csv
      * ---
      *
+     * [--yes]
+     * : Answer yes to the confirmation message.
+     *
      * ## EXAMPLES
      *
      *     wp mss dlq list
      *     wp mss dlq stats
      *     wp mss dlq retry --id=42
      *     wp mss dlq retry
-     *     wp mss dlq clear
+     *     wp mss dlq clear --yes
      *
      * @subcommand dlq
      */
@@ -813,7 +829,7 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                         WP_CLI::error(sprintf(__('Failed to retry item %d.', 'multi-store-sync-for-woocommerce'), $id));
                     }
                 } else {
-                    WP_CLI::confirm(__('Retry all items in the dead letter queue?', 'multi-store-sync-for-woocommerce'));
+                    WP_CLI::confirm(__('Retry all items in the dead letter queue?', 'multi-store-sync-for-woocommerce'), $assoc_args);
                     $count = WC_Multi_Store_Dead_Letter_Queue::retry_all();
                     /* translators: Number of dead letter queue items re-queued. */
                     WP_CLI::success(sprintf(__('%d item(s) re-queued for processing.', 'multi-store-sync-for-woocommerce'), $count));
@@ -821,7 +837,7 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
                 break;
 
             case 'clear':
-                WP_CLI::confirm(__('Are you sure you want to clear the dead letter queue?', 'multi-store-sync-for-woocommerce'));
+                WP_CLI::confirm(__('Are you sure you want to clear the dead letter queue?', 'multi-store-sync-for-woocommerce'), $assoc_args);
                 $cleared = WC_Multi_Store_Dead_Letter_Queue::clear_all();
                 /* translators: Number of dead letter queue items cleared. */
                 WP_CLI::success(sprintf(__('Cleared %d item(s) from dead letter queue.', 'multi-store-sync-for-woocommerce'), $cleared));

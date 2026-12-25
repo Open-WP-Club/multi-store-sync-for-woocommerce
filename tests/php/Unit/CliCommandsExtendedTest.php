@@ -295,11 +295,11 @@ class CliCommandsExtendedTest extends WC_Multi_Store_TestCase
 
         $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
         $queue->shouldReceive('add_product')
-            ->with(10, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'price_quantity')->once()->andReturn(2);
+            ->with(10, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'price_quantity', null)->once()->andReturn(2);
         $queue->shouldReceive('add_product')
-            ->with(11, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'price_quantity')->once()->andReturn(0);
+            ->with(11, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'price_quantity', null)->once()->andReturn(0);
         $queue->shouldReceive('add_product')
-            ->with(12, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'price_quantity')->once()->andReturn(3);
+            ->with(12, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'price_quantity', null)->once()->andReturn(3);
         WC_MSS()->queue_manager = $queue;
 
         $this->cli->sync([], ['all' => true, 'type' => 'price_quantity']);
@@ -319,12 +319,60 @@ class CliCommandsExtendedTest extends WC_Multi_Store_TestCase
 
         $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
         $queue->shouldReceive('add_product')->once()
-            ->with(55, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'full_product')->andReturn(1);
+            ->with(55, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'full_product', null)->andReturn(1);
         WC_MSS()->queue_manager = $queue;
 
         $this->cli->sync([], ['sku' => 'ABC-001']);
 
         $this->assertSame(['Queued 1 item(s) for 1 product(s).'], $this->logged('success'));
+    }
+
+    public function test_sync_with_store_queues_for_that_store_only(): void
+    {
+        Functions\when('get_option')->alias(fn($option, $default = false) => $option === 'wc_multi_store_sync_stores'
+            ? ['https://shop2.example.com' => ['status' => 'active']]
+            : $default);
+        Functions\expect('wc_get_product_id_by_sku')->once()->with('ABC-001')->andReturn(55);
+        $ticks = 0;
+        $finished = false;
+        $this->expectProgressBar($ticks, $finished);
+
+        $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
+        $queue->shouldReceive('add_product')->once()
+            ->with(55, 'wp_cli', WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL, 'full_product', 'https://shop2.example.com')->andReturn(1);
+        WC_MSS()->queue_manager = $queue;
+
+        $this->cli->sync([], ['sku' => 'ABC-001', 'store' => 'https://shop2.example.com/']);
+
+        $this->assertSame(['Queued 1 item(s) for 1 product(s).'], $this->logged('success'));
+    }
+
+    public function test_sync_with_an_unknown_store_queues_nothing(): void
+    {
+        Functions\expect('wc_get_product_id_by_sku')->never();
+        $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
+        $queue->shouldNotReceive('add_product');
+        WC_MSS()->queue_manager = $queue;
+
+        try {
+            $this->cli->sync([], ['sku' => 'ABC-001', 'store' => 'https://missing.example.com']);
+            $this->fail('Expected WP_CLI::error');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Store "https://missing.example.com" not found.', $e->getMessage());
+        }
+    }
+
+    public function test_confirmations_accept_yes_so_cron_and_scripts_can_run_them(): void
+    {
+        global $wpdb;
+        $wpdb = $this->fakeWpdb([], [], [], 3);
+        $queue = \Mockery::mock(WC_Multi_Store_Queue_Manager::class);
+        $queue->shouldReceive('clear_queue')->once()->andReturn(3);
+        WC_MSS()->queue_manager = $queue;
+
+        $this->cli->queue(['clear'], ['yes' => true]);
+
+        $this->assertSame(['Queue cleared. 3 item(s) removed.'], $this->logged('success'));
     }
 
     // ─── queue ─────────────────────────────────────

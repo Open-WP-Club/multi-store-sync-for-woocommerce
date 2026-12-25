@@ -132,7 +132,7 @@ class WC_Multi_Store_Sync_Previewer {
         $product_data = (new WC_Multi_Store_Product_Extractor(cache_taxonomy_terms: false))->build_product_data($product, $sync_type);
         $product_data = (new WC_Multi_Store_Product_Transformer())->apply_price_and_stock_rules($product_data, $product, $store_config);
         unset($product_data['downloads']);
-        return $product_data;
+        return WC_Multi_Store_Global_Attribute_Resolver::strip_hints($product_data);
     }
 
     /**

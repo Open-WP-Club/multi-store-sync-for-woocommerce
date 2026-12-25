@@ -24,6 +24,7 @@ class WC_Multi_Store_Variation_Synchronizer {
     public function __construct(
         private WC_Multi_Store_Product_Extractor $extractor = new WC_Multi_Store_Product_Extractor(),
         private WC_Multi_Store_Product_Transformer $transformer = new WC_Multi_Store_Product_Transformer(),
+        private WC_Multi_Store_Global_Attribute_Resolver $attribute_ids = new WC_Multi_Store_Global_Attribute_Resolver(),
     ) {}
 
     /**
@@ -126,13 +127,24 @@ class WC_Multi_Store_Variation_Synchronizer {
                     }
                     $uploaded_images[$image_id] = $remote_image_id;
                 }
-                $variation_data['image'] = ['id' => $uploaded_images[$image_id]];
+                $variation_data['image'] = array_merge(
+                    array_intersect_key($variation_data['image'], ['alt' => true]),
+                    ['id' => $uploaded_images[$image_id]]
+                );
             }
 
             // Apply per-store pricing rules if configured
             if (!empty($store_config)) {
                 $variation_data = $this->transformer->apply_variation_pricing_rules($variation_data, $store_config);
                 $variation_data = $this->transformer->apply_variation_stock_rules($variation_data, $variation, $store_config);
+            }
+
+            // Global attributes need the remote store's attribute IDs to
+            // match the parent product's attributes there.
+            $variation_data = $this->attribute_ids->resolve($api, $store_url, $variation_data);
+            if (is_wp_error($variation_data)) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Caught by the sync/queue handler, stored as text, escaped by the admin views.
+                throw new \RuntimeException($variation_data->get_error_message());
             }
 
             // Find existing variation by SKU using the lookup map

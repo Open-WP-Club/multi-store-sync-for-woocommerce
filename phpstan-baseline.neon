@@ -61,12 +61,6 @@ parameters:
 			path: includes/class-admin-ajax.php
 
 		-
-			message: '#^Call to an undefined static method WC_Multi_Store_Health_Check\:\:check_store_connection\(\)\.$#'
-			identifier: staticMethod.notFound
-			count: 1
-			path: includes/cli-commands.php
-
-		-
 			message: '#^Call to method finish\(\) on an unknown class cli\\progress\\Bar\.$#'
 			identifier: class.notFound
 			count: 1
@@ -219,12 +213,6 @@ parameters:
 		-
 			message: '#^Cannot access property \$attribute_label on array\.$#'
 			identifier: property.nonObject
-			count: 1
-			path: includes/product-extractor.php
-
-		-
-			message: '#^Parameter \#1 \$attachment_id of function wp_get_attachment_url expects int, string given\.$#'
-			identifier: argument.type
 			count: 1
 			path: includes/product-extractor.php
 

@@ -8,6 +8,8 @@ use Brain\Monkey\Functions;
 
 class SyncPreviewerTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     private ?WC_Multi_Store_Sync_Previewer $previewer = null;
 
     protected function setUp(): void
@@ -66,6 +68,7 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
     public function test_preview_product_sync_skips_inactive_stores(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_name')->andReturn('Test Product');
         $product->shouldReceive('get_sku')->andReturn('TEST-001');
 
@@ -284,6 +287,8 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $method = $ref->getMethod('build_sync_data');
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_name')->andReturn('Test Product');
         $product->shouldReceive('get_type')->andReturn('simple');
         $product->shouldReceive('get_status')->andReturn('publish');
@@ -329,12 +334,51 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $this->assertEquals('1.5', $result['weight']);
     }
 
+    public function test_build_sync_data_preview_has_no_internal_attribute_hints(): void
+    {
+        $method = (new ReflectionClass($this->previewer))->getMethod('build_sync_data');
+
+        $attribute = \Mockery::mock('WC_Product_Attribute');
+        $attribute->shouldReceive('get_name')->andReturn('pa_color');
+        $attribute->shouldReceive('get_position')->andReturn(0);
+        $attribute->shouldReceive('get_visible')->andReturn(true);
+        $attribute->shouldReceive('get_variation')->andReturn(true);
+        $attribute->shouldReceive('is_taxonomy')->andReturn(true);
+        $attribute->shouldReceive('get_taxonomy_object')->andReturn((object) ['attribute_label' => 'Color']);
+        $attribute->shouldReceive('get_terms')->andReturn([(object) ['name' => 'Red']]);
+        Functions\when('wp_list_pluck')->alias(fn($list, $field) => array_map(fn($item) => $item->$field, $list));
+        Functions\when('taxonomy_exists')->justReturn(true);
+        Functions\when('wc_attribute_label')->justReturn('Color');
+        Functions\when('get_term_by')->justReturn((object) ['name' => 'Red']);
+
+        $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
+        foreach (['get_name' => 'Mug', 'get_type' => 'variable', 'get_sku' => 'MUG', 'get_slug' => 'mug', 'get_regular_price' => '', 'get_catalog_visibility' => 'visible', 'get_stock_status' => 'instock'] as $method_name => $value) {
+            $product->shouldReceive($method_name)->andReturn($value);
+        }
+        $product->shouldReceive('is_featured')->andReturn(false);
+        $product->shouldReceive('managing_stock')->andReturn(false);
+        $product->shouldReceive('get_stock_quantity')->andReturn(null);
+        $product->shouldReceive('is_type')->andReturnUsing(fn($t) => $t === 'variable');
+        $product->shouldReceive('get_attributes')->andReturn(['pa_color' => $attribute]);
+        $product->shouldReceive('get_default_attributes')->andReturn(['pa_color' => 'red']);
+        Functions\when('get_transient')->justReturn(false);
+
+        $result = $method->invoke($this->previewer, $product, 'full_product', []);
+
+        $this->assertSame('Color', $result['attributes'][0]['name']);
+        $this->assertArrayNotHasKey('_taxonomy', $result['attributes'][0]);
+        $this->assertArrayNotHasKey('_taxonomy', $result['default_attributes'][0]);
+    }
+
     public function test_build_sync_data_quantity_only(): void
     {
         $ref = new ReflectionClass($this->previewer);
         $method = $ref->getMethod('build_sync_data');
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('managing_stock')->andReturn(true);
         $product->shouldReceive('is_on_sale')->andReturn(false);
         $product->shouldReceive('get_stock_quantity')->andReturn(null);
@@ -354,6 +398,8 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $method = $ref->getMethod('build_sync_data');
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         // Empty prices to avoid triggering PricingRules
         $product->shouldReceive('get_regular_price')->andReturn('');
         $product->shouldReceive('get_sale_price')->andReturn('');
@@ -377,6 +423,8 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
         $method = $ref->getMethod('build_sync_data');
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
 
         $result = $method->invoke($this->previewer, $product, 'invalid_type', []);
 
@@ -570,6 +618,7 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
     {
         $store_url = 'https://store.com';
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_id')->andReturn(1);
         $product->shouldReceive('get_name')->andReturn('Product');
         $product->shouldReceive('get_sku')->andReturn('NEW-SKU');
@@ -607,6 +656,7 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
     {
         $store_url = 'https://store.com';
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_id')->andReturn(1);
         $product->shouldReceive('get_name')->andReturn('Product');
         $product->shouldReceive('get_sku')->andReturn('SKU');
@@ -639,6 +689,7 @@ class SyncPreviewerTest extends WC_Multi_Store_TestCase
     {
         $store_url = 'https://store.com';
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_id')->andReturn(1);
         $product->shouldReceive('get_name')->andReturn('Product');
         $product->shouldReceive('get_sku')->andReturn('SKU');

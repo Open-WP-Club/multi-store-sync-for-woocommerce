@@ -35,6 +35,13 @@ class WC_Multi_Store_Hooks {
     private static $pre_deletion_cache = [];
 
     /**
+     * Products whose permanent deletion was already queued in this request
+     *
+     * @var array<int, true>
+     */
+    private static $queued_deletions = [];
+
+    /**
      * Initialize hooks
      */
     public function __construct() {
@@ -67,6 +74,10 @@ class WC_Multi_Store_Hooks {
 
         // Product deletion hook
         add_action('woocommerce_delete_product', $this->on_product_delete(...), 10, 1);
+
+        // "Delete permanently" and "Empty trash" in the admin call wp_delete_post(),
+        // which never fires woocommerce_delete_product
+        add_action('deleted_post', $this->on_post_deleted(...), 10, 2);
 
         // Product restoration hook
         add_action('woocommerce_untrashed_post', $this->on_product_restore(...), 10, 1);
@@ -424,10 +435,11 @@ class WC_Multi_Store_Hooks {
 
         // Only care about products being permanently deleted from trash
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the database during deletion hooks before the product disappears; object caches may already be invalidated.
-        $post_type = $wpdb->get_var($wpdb->prepare(
-            "SELECT post_type FROM {$wpdb->posts} WHERE ID = %d",
+        $post = $wpdb->get_row($wpdb->prepare(
+            "SELECT post_type, post_parent FROM {$wpdb->posts} WHERE ID = %d",
             $post_id
         ));
+        $post_type = $post->post_type ?? null;
 
         if (!in_array($post_type, ['product', 'product_variation'], true)) {
             return;
@@ -448,6 +460,10 @@ class WC_Multi_Store_Hooks {
             'categories' => $terms_data['categories'] ?? [],
             'tags'       => $terms_data['tags'] ?? [],
         ];
+        // A variation is gone by the time woocommerce_delete_product_variation fires.
+        if ($post_type === 'product_variation') {
+            self::$pre_deletion_cache[$post_id]['parent_id'] = (int) $post->post_parent;
+        }
         if ($post_type === 'product' && self::get_setting('auto_sync_deletions', false)
             && !self::is_bulk_edit_request() && !(defined('WP_IMPORTING') && WP_IMPORTING)) {
             $stores = $this->get_stores_to_delete_from($post_id);
@@ -467,6 +483,13 @@ class WC_Multi_Store_Hooks {
      * @param int $product_id Product ID
      */
     public function on_product_delete($product_id): void {
+        // WooCommerce's own delete runs wp_delete_post() first, so
+        // on_post_deleted() may already have queued this deletion.
+        if (isset(self::$queued_deletions[$product_id])) {
+            unset(self::$queued_deletions[$product_id], self::$pre_deletion_cache[$product_id]);
+            return;
+        }
+
         // Check if deletion sync is enabled
         if (!self::get_setting('auto_sync_deletions', false)) {
             return;
@@ -517,6 +540,35 @@ class WC_Multi_Store_Hooks {
                 $product_id
             ), 'error');
         }
+    }
+
+    /**
+     * Note that the remote deletion of a product is already queued, before
+     * the code that queued it deletes the product locally
+     *
+     * @param int $product_id Product ID
+     */
+    public static function mark_deletion_queued(int $product_id): void {
+        self::$queued_deletions[$product_id] = true;
+    }
+
+    /**
+     * Handle a product deleted with wp_delete_post()
+     *
+     * WordPress deletes products this way for "Delete permanently" and
+     * "Empty trash"; WooCommerce fires woocommerce_delete_product only for
+     * its own delete, which also goes through here first.
+     *
+     * @param int $post_id Post ID
+     * @param WP_Post|null $post The deleted post
+     */
+    public function on_post_deleted($post_id, $post = null): void {
+        if (!$post instanceof WP_Post || $post->post_type !== 'product') {
+            return;
+        }
+
+        $this->on_product_delete((int) $post_id);
+        self::$queued_deletions[(int) $post_id] = true;
     }
 
     /**
@@ -614,12 +666,15 @@ class WC_Multi_Store_Hooks {
             return;
         }
 
-        // Queue variation deletion - don't load product object
-        // add_variation_deletion will validate and get necessary data
+        // Queue variation deletion - don't load product object. The variation
+        // row is already deleted here, so pass what was read before deletion.
+        $pre_cached = self::$pre_deletion_cache[$variation_id] ?? null;
+        unset(self::$pre_deletion_cache[$variation_id]);
         WC_MSS()->queue_manager->add_variation_deletion(
             $variation_id,
             'variation_delete',
-            WC_Multi_Store_Queue_Manager::PRIORITY_HIGH
+            WC_Multi_Store_Queue_Manager::PRIORITY_HIGH,
+            isset($pre_cached['parent_id']) ? $pre_cached : null
         );
     }
 

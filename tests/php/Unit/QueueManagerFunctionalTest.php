@@ -257,6 +257,50 @@ class QueueManagerFunctionalTest extends WC_Multi_Store_TestCase
         $this->assertEquals(2, $result);
     }
 
+    public function test_add_product_deletion_finds_a_product_already_moved_to_the_trash(): void
+    {
+        // transition_post_status fires after the post is saved with status 'trash'.
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->posts = 'wp_posts';
+        $wpdb->term_relationships = 'wp_term_relationships';
+        $wpdb->term_taxonomy = 'wp_term_taxonomy';
+        // The product lookup only finds a trashed product when asked to include the trash.
+        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($query, ...$args) => $query . ' ' . json_encode($args));
+        $wpdb->shouldReceive('get_var')->andReturnUsing(
+            fn($query) => match (true) {
+                str_contains($query, '_sku') => str_ends_with($query, '[100,1]') ? 'TRASHED-SKU' : null,
+                default => 1, // enqueue locks
+            }
+        );
+        $wpdb->shouldReceive('get_results')->andReturn([]);
+        $wpdb->shouldReceive('get_row')->andReturn(null);
+        $wpdb->insert_id = 1;
+        $wpdb->shouldReceive('insert')->times(2)->andReturn(1);
+
+        $this->assertSame(2, WC_MSS()->queue_manager->add_product_deletion(100, 'status_change_trash'));
+    }
+
+    public function test_add_product_restoration_ignores_a_product_still_in_the_trash(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->posts = 'wp_posts';
+        $queries = [];
+        $wpdb->shouldReceive('prepare')->andReturnUsing(function ($query, ...$args) use (&$queries) {
+            $queries[] = $args;
+            return $query;
+        });
+        $wpdb->shouldReceive('get_var')->andReturn(null);
+
+        $this->assertSame(0, WC_MSS()->queue_manager->add_product_restoration(100));
+        $this->assertSame([100, 0], $queries[0]);
+    }
+
     public function test_add_product_deletion_returns_zero_when_product_not_found(): void
     {
         global $wpdb;

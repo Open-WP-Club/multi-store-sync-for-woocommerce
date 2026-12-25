@@ -154,3 +154,54 @@ class WC_MSS_Test_Memory_Stock_Approvals extends WC_Multi_Store_Stock_Approvals
         return count($this->get_list($status));
     }
 }
+
+/**
+ * Default answers for the product getters a full product sync reads, so a
+ * test's product mock only has to set the values it is about.
+ */
+trait WC_Multi_Store_Mocks_Product_Fields
+{
+    private function allowFullProductFields(\Mockery\MockInterface $product): \Mockery\MockInterface
+    {
+        $defaults = [
+            'get_sale_price' => '',
+            'get_date_on_sale_from' => null,
+            'get_date_on_sale_to' => null,
+            'get_backorders' => 'no',
+            'get_sold_individually' => false,
+            'get_low_stock_amount' => '',
+            'get_weight' => '',
+            'get_length' => '',
+            'get_width' => '',
+            'get_height' => '',
+            'get_tax_status' => 'taxable',
+            'get_tax_class' => '',
+            'get_shipping_class_id' => 0,
+            'get_purchase_note' => '',
+            'get_menu_order' => 0,
+            'get_reviews_allowed' => true,
+            'get_product_url' => '',
+            'get_button_text' => '',
+            'get_description' => '',
+            'get_short_description' => '',
+            'get_status' => 'publish',
+            'get_category_ids' => [],
+            'get_tag_ids' => [],
+            'get_image_id' => 0,
+            'get_gallery_image_ids' => [],
+            'get_attributes' => [],
+            'get_default_attributes' => [],
+            'get_upsell_ids' => [],
+            'get_cross_sell_ids' => [],
+            'get_children' => [],
+            'is_virtual' => false,
+            'is_downloadable' => false,
+        ];
+        foreach ($defaults as $method => $value) {
+            $product->shouldReceive($method)->andReturn($value)->byDefault();
+        }
+        $product->shouldReceive('is_type')->andReturn(false)->byDefault();
+
+        return $product;
+    }
+}

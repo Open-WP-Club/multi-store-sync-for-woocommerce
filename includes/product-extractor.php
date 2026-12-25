@@ -49,17 +49,10 @@ class WC_Multi_Store_Product_Extractor {
                 );
                 $data['status'] = $product->get_status();
 
-                // Categories
-                $category_ids = $product->get_category_ids();
-                if (!empty($category_ids)) {
-                    $data['categories'] = $this->format_categories($category_ids);
-                }
-
-                // Tags
-                $tag_ids = $product->get_tag_ids();
-                if (!empty($tag_ids)) {
-                    $data['tags'] = $this->format_tags($tag_ids);
-                }
+                // Categories and tags, sent even when empty so that terms
+                // removed locally are removed on the remote store too
+                $data['categories'] = $this->format_categories($product->get_category_ids());
+                $data['tags'] = $this->format_tags($product->get_tag_ids());
                 break;
 
             case 'full_product':
@@ -104,11 +97,18 @@ class WC_Multi_Store_Product_Extractor {
             'regular_price' => $product->get_regular_price(),
         ];
 
-        if ($product->is_on_sale()) {
-            $data['sale_price'] = $product->get_sale_price();
+        // Send the stored sale price and its schedule as they are, not only
+        // while the sale is running: a sale scheduled for later must reach the
+        // remote store before it starts. With no sale price, the empty value
+        // and null dates clear a stale sale on the remote store.
+        $sale_price = (string) $product->get_sale_price('edit');
+        $data['sale_price'] = $sale_price;
+        $data['date_on_sale_from'] = null;
+        $data['date_on_sale_to'] = null;
 
-            $date_on_sale_from = $product->get_date_on_sale_from();
-            $date_on_sale_to = $product->get_date_on_sale_to();
+        if ($sale_price !== '') {
+            $date_on_sale_from = $product->get_date_on_sale_from('edit');
+            $date_on_sale_to = $product->get_date_on_sale_to('edit');
 
             if ($date_on_sale_from) {
                 $data['date_on_sale_from'] = $date_on_sale_from->date('Y-m-d H:i:s');
@@ -117,12 +117,6 @@ class WC_Multi_Store_Product_Extractor {
             if ($date_on_sale_to) {
                 $data['date_on_sale_to'] = $date_on_sale_to->date('Y-m-d H:i:s');
             }
-        } else {
-            // Explicitly clear sale price and dates so the remote store
-            // doesn't keep a stale sale that has already ended locally
-            $data['sale_price'] = '';
-            $data['date_on_sale_from'] = null;
-            $data['date_on_sale_to'] = null;
         }
 
         return $data;
@@ -157,74 +151,92 @@ class WC_Multi_Store_Product_Extractor {
         $stock_data = $this->get_stock_data($product);
         $data = array_merge($data, $stock_data);
 
-        // Add backorders for full product data
-        if ($product->managing_stock()) {
-            $data['backorders'] = $product->get_backorders();
-        }
+        // Backorders are stored even while stock is not managed; send them
+        // always so the remote store keeps the same setting.
+        $data['backorders'] = $product->get_backorders();
+        $data['sold_individually'] = $product->get_sold_individually();
 
-        // Dimensions and weight
-        if ($product->has_weight()) {
-            $data['weight'] = $product->get_weight();
-        }
+        $data['low_stock_amount'] = $this->low_stock_amount($product);
 
-        if ($product->has_dimensions()) {
-            $data['dimensions'] = [
-                'length' => $product->get_length(),
-                'width' => $product->get_width(),
-                'height' => $product->get_height(),
-            ];
-        }
+        // Weight and dimensions: always send, an empty string clears the value
+        // on the remote store when it was removed locally.
+        $data['weight'] = (string) $product->get_weight('edit');
+        $data['dimensions'] = [
+            'length' => (string) $product->get_length('edit'),
+            'width' => (string) $product->get_width('edit'),
+            'height' => (string) $product->get_height('edit'),
+        ];
 
         // Tax
         $data['tax_status'] = $product->get_tax_status();
         $data['tax_class'] = $product->get_tax_class();
 
-        // Categories
-        $category_ids = $product->get_category_ids();
-        if (!empty($category_ids)) {
-            $data['categories'] = $this->format_categories($category_ids);
+        // Shipping class by slug; an empty string removes it on the remote store
+        $data['shipping_class'] = WC_Multi_Store_Shipping_Class_Sync::get_product_shipping_class_slug($product);
+
+        // Other product settings
+        $data['purchase_note'] = $product->get_purchase_note();
+        $data['menu_order'] = $product->get_menu_order();
+        $data['reviews_allowed'] = $product->get_reviews_allowed();
+
+        // GTIN, UPC, EAN or ISBN (WooCommerce 9.2 and later). A remote store
+        // without the field ignores it.
+        // @phpstan-ignore function.alreadyNarrowedType (the plugin supports WooCommerce 6.0 and later)
+        if (method_exists($product, 'get_global_unique_id')) {
+            $data['global_unique_id'] = (string) $product->get_global_unique_id('edit');
         }
 
-        // Tags
-        $tag_ids = $product->get_tag_ids();
-        if (!empty($tag_ids)) {
-            $data['tags'] = $this->format_tags($tag_ids);
+        // External products: the link and the button text
+        if ($product instanceof WC_Product_External) {
+            $data['external_url'] = $product->get_product_url('edit');
+            $data['button_text'] = $product->get_button_text('edit');
         }
+
+        // Categories and tags: always send, even when empty, so terms removed
+        // locally are removed on the remote store too.
+        $data['categories'] = $this->format_categories($product->get_category_ids());
+        $data['tags'] = $this->format_tags($product->get_tag_ids());
 
         // Images — always include so the remote store can clear images when local has none
         $data['images'] = $this->format_images($product);
 
-        // Attributes (for simple and variable products)
-        $attributes = $product->get_attributes();
-        if (!empty($attributes)) {
-            $data['attributes'] = $this->format_attributes($attributes);
-        }
+        // Attributes: always send, an empty list removes the remote ones.
+        $data['attributes'] = $this->format_attributes($product->get_attributes());
 
         // Default variation attributes (for variable products)
         if ($product->is_type('variable')) {
-            $default_attrs = $product->get_default_attributes();
-            if (!empty($default_attrs)) {
-                $data['default_attributes'] = $this->format_default_attributes($default_attrs);
-            }
+            $data['default_attributes'] = $this->format_default_attributes($product->get_default_attributes());
         }
 
-        // Downloadable files
-        if ($product->is_downloadable()) {
+        // Virtual and downloadable: send the flags so that unticking them
+        // locally reaches the remote store. A downloadable product is marked
+        // downloadable remotely only while downloadable file sync is on, as
+        // before, since its files travel only then.
+        $data['virtual'] = $product->is_virtual();
+        if (!$product->is_downloadable()) {
+            $data['downloadable'] = false;
+        } elseif (WC_Multi_Store_Downloadable_Files_Sync::is_enabled()) {
+            $data['downloadable'] = true;
             $downloads = WC_Multi_Store_Downloadable_Files_Sync::extract_downloads($product);
             if (!empty($downloads)) {
-                $data['downloadable'] = true;
                 $data['downloads'] = $downloads;
                 $data['download_limit'] = $product->get_download_limit();
                 $data['download_expiry'] = $product->get_download_expiry();
             }
         }
 
-        // Virtual product flag
-        if ($product->is_virtual()) {
-            $data['virtual'] = true;
-        }
-
         return $data;
+    }
+
+    /**
+     * The product's own low stock threshold, or null for none: the REST API
+     * clears the threshold when it receives null (an empty string would fail
+     * its integer check).
+     */
+    private function low_stock_amount(WC_Product $product): ?int {
+        $amount = $product->get_low_stock_amount('edit');
+
+        return is_numeric($amount) ? (int) $amount : null;
     }
 
     /**
@@ -403,7 +415,12 @@ class WC_Multi_Store_Product_Extractor {
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
                 throw new \RuntimeException(sprintf('Image attachment %d has no usable URL', $id));
             }
-            $images[] = ['src' => $url, 'position' => count($images)];
+            $images[] = [
+                'src' => $url,
+                'name' => get_the_title($id),
+                'alt' => (string) get_post_meta($id, '_wp_attachment_image_alt', true),
+                'position' => count($images),
+            ];
         }
         return $images;
     }
@@ -636,6 +653,7 @@ class WC_Multi_Store_Product_Extractor {
             $signature[] = [
                 'name' => $attribute->get_name(),
                 'options' => $attribute->get_options(),
+                'position' => $attribute->get_position(),
                 'visible' => $attribute->get_visible(),
                 'variation' => $attribute->get_variation(),
             ];
@@ -683,6 +701,7 @@ class WC_Multi_Store_Product_Extractor {
             if (!($attribute instanceof \WC_Product_Attribute)) {
                 $formatted[] = [
                     'name' => is_string($key) ? $key : (string) $attribute,
+                    'position' => count($formatted),
                     'visible' => true,
                     'variation' => false,
                     'options' => is_array($attribute) ? $attribute : [(string) $attribute],
@@ -692,18 +711,21 @@ class WC_Multi_Store_Product_Extractor {
 
             $formatted_attr = [
                 'name' => $attribute->get_name(),
+                'position' => $attribute->get_position(),
                 'visible' => $attribute->get_visible(),
                 'variation' => $attribute->get_variation(),
             ];
 
             if ($attribute->is_taxonomy()) {
-                // Use the human-readable label instead of ID — IDs are auto-increment
-                // and won't match between stores. The REST API will find or create
-                // the taxonomy attribute by name on the remote store.
+                // Send the label, not the local ID: IDs differ between stores.
+                // The taxonomy travels as a hint so the sync can look up the
+                // remote global attribute's ID; without an ID the REST API
+                // would save it as a custom attribute of the product.
                 $taxonomy = $attribute->get_taxonomy_object();
                 if ($taxonomy) {
                     $formatted_attr['name'] = $taxonomy->attribute_label;
                 }
+                $formatted_attr[WC_Multi_Store_Global_Attribute_Resolver::HINT] = $attribute->get_name();
                 $terms = $attribute->get_terms();
                 $formatted_attr['options'] = wp_list_pluck($terms, 'name');
             } else {
@@ -730,9 +752,11 @@ class WC_Multi_Store_Product_Extractor {
             // Remove 'attribute_' prefix to get the taxonomy slug or custom attribute key
             $attr_key = str_replace('attribute_', '', $raw_key);
 
+            $attribute = [];
             if (taxonomy_exists($attr_key)) {
                 // Taxonomy attribute: use human-readable label (consistent with format_attributes())
                 $attr_name = wc_attribute_label($attr_key);
+                $attribute[WC_Multi_Store_Global_Attribute_Resolver::HINT] = $attr_key;
 
                 // Resolve term slug → term name (consistent with format_attributes() which uses term names)
                 if (!empty($attr_value)) {
@@ -748,7 +772,7 @@ class WC_Multi_Store_Product_Extractor {
             $attributes[] = [
                 'name' => $attr_name,
                 'option' => $attr_value,
-            ];
+            ] + $attribute;
         }
 
         return $attributes;
@@ -765,8 +789,10 @@ class WC_Multi_Store_Product_Extractor {
         $formatted = [];
 
         foreach ($default_attrs as $attr_key => $attr_value) {
+            $attribute = [];
             if (taxonomy_exists($attr_key)) {
                 $attr_name = wc_attribute_label($attr_key);
+                $attribute[WC_Multi_Store_Global_Attribute_Resolver::HINT] = $attr_key;
 
                 if (!empty($attr_value)) {
                     $term = get_term_by('slug', $attr_value, $attr_key);
@@ -781,7 +807,7 @@ class WC_Multi_Store_Product_Extractor {
             $formatted[] = [
                 'name'   => $attr_name,
                 'option' => $attr_value,
-            ];
+            ] + $attribute;
         }
 
         return $formatted;
@@ -807,41 +833,69 @@ class WC_Multi_Store_Product_Extractor {
             );
         }
 
-        // full_product (default) — price, stock, attributes, image.
-        $data = [
-            'sku' => $variation->get_sku(),
-            'regular_price' => $variation->get_regular_price(),
-        ];
+        // full_product (default): everything a variation has of its own.
+        $data = array_merge(
+            ['sku' => $variation->get_sku()],
+            $this->get_price_data($variation),
+            $this->get_stock_data($variation)
+        );
 
-        // Sale price — always send to clear stale sales on remote
-        if ($variation->is_on_sale()) {
-            $data['sale_price'] = $variation->get_sale_price();
-        } else {
-            $data['sale_price'] = '';
+        $data['backorders'] = $variation->get_backorders('edit');
+        $data['low_stock_amount'] = $this->low_stock_amount($variation);
+
+        $data['description'] = $variation->get_description('edit');
+        $data['status'] = $variation->get_status('edit');
+        $data['menu_order'] = $variation->get_menu_order('edit');
+
+        // Read in the edit context: an empty value means "same as parent"
+        // and must stay empty, not take the parent's value.
+        $data['weight'] = (string) $variation->get_weight('edit');
+        $data['dimensions'] = [
+            'length' => (string) $variation->get_length('edit'),
+            'width' => (string) $variation->get_width('edit'),
+            'height' => (string) $variation->get_height('edit'),
+        ];
+        $data['tax_class'] = $variation->get_tax_class('edit');
+        $data['shipping_class'] = WC_Multi_Store_Shipping_Class_Sync::get_shipping_class_slug_by_id(
+            (int) $variation->get_shipping_class_id('edit')
+        );
+
+        // @phpstan-ignore function.alreadyNarrowedType (the plugin supports WooCommerce 6.0 and later)
+        if (method_exists($variation, 'get_global_unique_id')) {
+            $data['global_unique_id'] = (string) $variation->get_global_unique_id('edit');
         }
 
-        // Stock
-        if ($variation->managing_stock()) {
-            $data['manage_stock'] = true;
-            $data['stock_quantity'] = $variation->get_stock_quantity();
-            $data['stock_status'] = $variation->get_stock_status();
-        } else {
-            $data['manage_stock'] = false;
-            $data['stock_status'] = $variation->get_stock_status();
+        $data['virtual'] = $variation->is_virtual();
+        if (!$variation->is_downloadable()) {
+            $data['downloadable'] = false;
+        } elseif (WC_Multi_Store_Downloadable_Files_Sync::is_enabled()) {
+            $data['downloadable'] = true;
+            $downloads = WC_Multi_Store_Downloadable_Files_Sync::extract_downloads($variation);
+            if (!empty($downloads)) {
+                $data['downloads'] = $downloads;
+                $data['download_limit'] = $variation->get_download_limit();
+                $data['download_expiry'] = $variation->get_download_expiry();
+            }
         }
 
         // Variation attributes
         $data['attributes'] = $this->format_variation_attributes($variation);
 
-        // Image
-        $image_id = $variation->get_image_id();
+        // Image. Without one, an empty image removes the remote variation's
+        // image: the REST API clears it when it gets neither an id nor a src.
+        $image_id = (int) $variation->get_image_id();
         if ($image_id) {
             $image_url = wp_get_attachment_url($image_id);
             if (!$image_url) {
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
                 throw new \RuntimeException(sprintf('Variation image attachment %d has no usable URL', $image_id));
             }
-            $data['image'] = ['src' => $image_url];
+            $data['image'] = [
+                'src' => $image_url,
+                'alt' => (string) get_post_meta($image_id, '_wp_attachment_image_alt', true),
+            ];
+        } else {
+            $data['image'] = [];
         }
 
         return $data;

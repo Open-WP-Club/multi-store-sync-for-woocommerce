@@ -310,9 +310,8 @@ class HooksDispatchTest extends WC_Multi_Store_TestCase
         $wpdb->posts = 'wp_posts';
         $wpdb->postmeta = 'wp_postmeta';
         $wpdb->shouldReceive('prepare')->andReturnUsing(fn($q) => $q);
-        $wpdb->shouldReceive('get_var')->andReturnUsing(
-            fn($q) => str_contains($q, 'post_type') ? 'product' : 'GONE-SKU'
-        );
+        $wpdb->shouldReceive('get_row')->andReturn((object) ['post_type' => 'product', 'post_parent' => 0]);
+        $wpdb->shouldReceive('get_var')->andReturn('GONE-SKU');
         $this->qm->shouldReceive('get_product_terms')->once()->with(100)
             ->andReturn(['categories' => [['slug' => 'c']], 'tags' => [['slug' => 't']]]);
         $cacheOnDelete = [
@@ -352,7 +351,8 @@ class HooksDispatchTest extends WC_Multi_Store_TestCase
         $wpdb->postmeta = 'wp_postmeta';
         $wpdb->insert_id = 42;
         $wpdb->shouldReceive('prepare')->andReturnUsing(fn($q) => $q);
-        $wpdb->shouldReceive('get_var')->andReturnUsing(fn($q) => str_contains($q, 'post_type') ? 'product' : 'SKU-100');
+        $wpdb->shouldReceive('get_row')->andReturn((object) ['post_type' => 'product', 'post_parent' => 0]);
+        $wpdb->shouldReceive('get_var')->andReturn('SKU-100');
         $wpdb->shouldReceive('insert')->once()
             ->with('wp_wc_mss_deletion_audit', \Mockery::on(static fn(array $entry): bool =>
                 $entry['product_id'] === 100
@@ -381,7 +381,7 @@ class HooksDispatchTest extends WC_Multi_Store_TestCase
         $wpdb->prefix = 'wp_';
         $wpdb->posts = 'wp_posts';
         $wpdb->shouldReceive('prepare')->andReturnUsing(fn($q) => $q);
-        $wpdb->shouldReceive('get_var')->once()->andReturn('page');
+        $wpdb->shouldReceive('get_row')->once()->andReturn((object) ['post_type' => 'page', 'post_parent' => 0]);
         $this->qm->shouldNotReceive('get_product_terms');
 
         $this->hooks()->on_before_delete_post(5);
@@ -403,10 +403,55 @@ class HooksDispatchTest extends WC_Multi_Store_TestCase
     public function test_variation_delete_queues_high_priority_unless_deletions_disabled(): void
     {
         $this->qm->shouldReceive('add_variation_deletion')->once()
-            ->with(200, 'variation_delete', WC_Multi_Store_Queue_Manager::PRIORITY_HIGH)->andReturn(1);
+            ->with(200, 'variation_delete', WC_Multi_Store_Queue_Manager::PRIORITY_HIGH, null)->andReturn(1);
 
         $this->hooks()->on_variation_delete(200);
         $this->hooks(['auto_sync_deletions' => false])->on_variation_delete(201);
+    }
+
+    public function test_variation_delete_uses_sku_and_parent_read_before_the_variation_was_deleted(): void
+    {
+        global $wpdb;
+        $wpdb = \Mockery::mock('wpdb');
+        $wpdb->prefix = 'wp_';
+        $wpdb->posts = 'wp_posts';
+        $wpdb->postmeta = 'wp_postmeta';
+        $wpdb->shouldReceive('prepare')->andReturnUsing(fn($q) => $q);
+        $wpdb->shouldReceive('get_row')->andReturn((object) ['post_type' => 'product_variation', 'post_parent' => 77]);
+        $wpdb->shouldReceive('get_var')->andReturn('VAR-L');
+        $this->qm->shouldReceive('get_product_terms')->with(200)->andReturn(['categories' => [], 'tags' => []]);
+        $this->qm->shouldReceive('add_variation_deletion')->once()
+            ->with(200, 'variation_delete', WC_Multi_Store_Queue_Manager::PRIORITY_HIGH, \Mockery::on(
+                static fn(array $data): bool => $data['sku'] === 'VAR-L' && $data['parent_id'] === 77
+            ))->andReturn(1);
+        $hooks = $this->hooks();
+
+        $hooks->on_before_delete_post(200);
+        $hooks->on_variation_delete(200);
+    }
+
+    public function test_wp_delete_post_of_a_product_queues_its_remote_deletion_once(): void
+    {
+        $this->qm->shouldReceive('add_product_deletion')->once()
+            ->with(100, 'product_delete', WC_Multi_Store_Queue_Manager::PRIORITY_HIGH, \Mockery::type('array'), null, null)
+            ->andReturn(1);
+        $hooks = $this->hooks();
+        $post = new WP_Post(['ID' => 100, 'post_type' => 'product']);
+
+        // "Delete permanently" in the admin: only deleted_post fires.
+        $hooks->on_post_deleted(100, $post);
+        // WooCommerce's own delete fires its hook after wp_delete_post(): not again.
+        $hooks->on_product_delete(100);
+    }
+
+    public function test_wp_delete_post_ignores_other_post_types_and_variations(): void
+    {
+        $this->nothingQueued();
+        $hooks = $this->hooks();
+
+        $hooks->on_post_deleted(5, new WP_Post(['ID' => 5, 'post_type' => 'page']));
+        $hooks->on_post_deleted(6, new WP_Post(['ID' => 6, 'post_type' => 'product_variation']));
+        $hooks->on_post_deleted(7, null);
     }
 
     // ---- status transitions ----------------------------------------------

@@ -144,8 +144,12 @@ class WC_Multi_Store_Queue_Manager {
      * @param int $product_id Product ID
      * @return array|null Product data array or null if not found
      */
-    private function get_product_queue_data(int $product_id): ?array {
+    private function get_product_queue_data(int $product_id, bool $include_trashed = false): ?array {
         global $wpdb;
+
+        // A product moved to the trash is already in the trash when
+        // transition_post_status fires, so its deletion must still find it.
+        $include_trashed = (int) $include_trashed;
 
         // Check if product exists and get SKU in one query
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current product projections when enqueueing; batched SQL avoids loading full product and term objects.
@@ -154,17 +158,20 @@ class WC_Multi_Store_Queue_Manager {
             INNER JOIN {$wpdb->posts} p ON pm.post_id = p.ID
             WHERE pm.post_id = %d AND pm.meta_key = '_sku'
             AND p.post_type IN ('product', 'product_variation')
-            AND p.post_status != 'trash'",
-            $product_id
+            AND (p.post_status != 'trash' OR %d = 1)",
+            $product_id,
+            $include_trashed
         ));
 
         // If no SKU found, check if product exists at all
         if ($sku === null) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current product projections when enqueueing; batched SQL avoids loading full product and term objects.
             $exists = $wpdb->get_var($wpdb->prepare(
-                "SELECT ID FROM {$wpdb->posts}
-                WHERE ID = %d AND post_type IN ('product', 'product_variation') AND post_status != 'trash'",
-                $product_id
+                "SELECT ID FROM {$wpdb->posts} p
+                WHERE p.ID = %d AND p.post_type IN ('product', 'product_variation')
+                AND (p.post_status != 'trash' OR %d = 1)",
+                $product_id,
+                $include_trashed
             ));
             if (!$exists) {
                 return null;
@@ -223,10 +230,14 @@ class WC_Multi_Store_Queue_Manager {
      * @param string $trigger What triggered the queue (e.g., 'product_save', 'order', 'manual')
      * @param int $priority Priority (lower number = higher priority)
      * @param string|null $sync_type_override Sync type to use instead of the store default
+     * @param string|null $only_store Queue for this active store only instead of all of them
      * @return int Number of queue items added
      */
-    public function add_product(int $product_id, string $trigger = 'unknown', int $priority = self::PRIORITY_LOW, ?string $sync_type_override = null): int {
+    public function add_product(int $product_id, string $trigger = 'unknown', int $priority = self::PRIORITY_LOW, ?string $sync_type_override = null, ?string $only_store = null): int {
         $stores = WC_Multi_Store_Settings::get_active_stores();
+        if ($only_store !== null) {
+            $stores = array_intersect_key($stores, [$only_store => true]);
+        }
 
         if (empty($stores)) {
             return 0;
@@ -517,7 +528,7 @@ class WC_Multi_Store_Queue_Manager {
      * @return int Number of queue items added
      */
     public function add_product_deletion(int $product_id, string $trigger = 'product_delete', int $priority = self::PRIORITY_HIGH, ?array $specific_stores = null, ?int $audit_id = null, ?array $pre_cached_data = null): int {
-        $product_data = $pre_cached_data ?? $this->get_product_queue_data($product_id);
+        $product_data = $pre_cached_data ?? $this->get_product_queue_data($product_id, true);
 
         if (!$product_data) {
             WC_Multi_Store_Logger::write(sprintf('Cannot queue deletion: Product ID %d not found', $product_id));
@@ -701,20 +712,29 @@ class WC_Multi_Store_Queue_Manager {
      * @param int $variation_id Variation ID
      * @param string $trigger What triggered the queue (e.g., 'variation_delete')
      * @param int $priority Priority (lower number = higher priority)
+     * @param array{sku?: string, parent_id?: int}|null $pre_cached_data SKU and parent read before the variation was deleted
      * @return int Number of queue items added
      */
-    public function add_variation_deletion(int $variation_id, string $trigger = 'variation_delete', int $priority = self::PRIORITY_HIGH): int {
+    public function add_variation_deletion(int $variation_id, string $trigger = 'variation_delete', int $priority = self::PRIORITY_HIGH, ?array $pre_cached_data = null): int {
         global $wpdb;
 
-        // Get variation data and parent ID with direct SQL - no product object loading
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current product projections when enqueueing; batched SQL avoids loading full product and term objects.
-        $variation_data = $wpdb->get_row($wpdb->prepare(
-            "SELECT p.post_parent, pm.meta_value as sku
-            FROM {$wpdb->posts} p
-            LEFT JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id AND pm.meta_key = '_sku'
-            WHERE p.ID = %d AND p.post_type = 'product_variation'",
-            $variation_id
-        ));
+        if ($pre_cached_data !== null) {
+            // Read before the variation was deleted
+            $variation_data = (object) [
+                'post_parent' => (int) ($pre_cached_data['parent_id'] ?? 0),
+                'sku' => (string) ($pre_cached_data['sku'] ?? ''),
+            ];
+        } else {
+            // Get variation data and parent ID with direct SQL - no product object loading
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current product projections when enqueueing; batched SQL avoids loading full product and term objects.
+            $variation_data = $wpdb->get_row($wpdb->prepare(
+                "SELECT p.post_parent, pm.meta_value as sku
+                FROM {$wpdb->posts} p
+                LEFT JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id AND pm.meta_key = '_sku'
+                WHERE p.ID = %d AND p.post_type = 'product_variation'",
+                $variation_id
+            ));
+        }
 
         if (!$variation_data || !$variation_data->post_parent) {
             WC_Multi_Store_Logger::write(sprintf('Cannot queue variation deletion: Variation ID %d not found or has no parent', $variation_id));

@@ -24,6 +24,8 @@ use Brain\Monkey\Functions;
 
 class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -33,6 +35,8 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
 
     protected function setUpSyncEngineMocks(): void
     {
+        // No product brands on the main store unless a test says so.
+        Functions\when('taxonomy_exists')->justReturn(false);
         Functions\when('get_option')->alias(function ($option, $default = false) {
             if ($option === 'wc_multi_store_sync_settings') {
                 return [
@@ -168,6 +172,8 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         $o = array_merge($defaults, $overrides);
 
         $product = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($product);
         $product->shouldReceive('is_type')->andReturnUsing(fn($t) => $t === $o['type']);
         $product->shouldReceive('get_type')->andReturn($o['type']);
         $product->shouldReceive('get_id')->andReturn($o['id']);
@@ -203,6 +209,8 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         $parent = $this->mockPriceQuantityProduct(['id' => 50, 'sku' => 'PARENT-SKU']);
 
         $variation = \Mockery::mock('WC_Product');
+
+        $this->allowFullProductFields($variation);
         $variation->shouldReceive('is_type')->with('variation')->andReturn(true);
         $variation->shouldReceive('get_parent_id')->andReturn(50);
         $variation->shouldReceive('get_sku')->andReturn('VAR-SKU');
@@ -843,9 +851,14 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         $this->assertSame(['id' => 77, 'resolved' => 0], $closed[0][1]);
     }
 
-    public function test_primary_wins_keeps_conflict_open_when_remote_description_does_not_persist(): void
+    /**
+     * Primary-wins repair of a remote description edit.
+     *
+     * @return array{0: array, 1: array, 2: array} Sync result, sent body, conflict log updates
+     */
+    private function runPrimaryWinsDescriptionRepair(string $local_description, string $remote_description, int $readbacks): array
     {
-        $this->expectedReadbackCount = 2; // readback, edit-context re-read of the description
+        $this->expectedReadbackCount = $readbacks;
         global $wpdb;
         $wpdb = \Mockery::mock('wpdb');
         $wpdb->prefix = 'wp_';
@@ -891,7 +904,9 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             return $default;
         });
 
-        $product = $this->mockFullProductProduct();
+        // WooCommerce's REST API stores descriptions through wp_kses_post().
+        Functions\when('wp_kses_post')->alias(fn($html) => preg_replace('#<iframe\b[^>]*>.*?</iframe>#is', '', $html));
+        $product = $this->mockFullProductProduct(['description' => $local_description]);
         Functions\when('wp_remote_get')->alias(function ($url) {
             return $this->readbackResponse($url) ?? [
                 'response' => ['code' => 200],
@@ -906,7 +921,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             return ['response' => ['code' => 200], 'body' => json_encode(['id' => 555, 'sku' => 'SKU-1', 'status' => 'publish'])];
         });
 
-        $this->expectProductReadback(555, ['name' => 'Test Product', 'description' => 'Edited remotely']);
+        $this->expectProductReadback(555, ['name' => 'Test Product', 'description' => $remote_description]);
         $result = (new WC_Multi_Store_Sync_Engine())->sync_product_to_store(
             $product,
             'https://store1.com',
@@ -914,10 +929,28 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
             'price_quantity'
         );
 
+        return [$result, $sent_body, $closed];
+    }
+
+    public function test_primary_wins_keeps_conflict_open_when_remote_description_does_not_persist(): void
+    {
+        // readback, edit-context re-read of the description
+        [$result, $sent_body, $closed] = $this->runPrimaryWinsDescriptionRepair('Full description', 'Edited remotely', 2);
+
         $this->assertFalse($result['success']);
         $this->assertStringContainsString('verification failed for description', $result['message']);
         $this->assertSame('Full description', $sent_body['description']);
         $this->assertCount(0, $closed, 'A failed verification must not resolve the conflict');
+    }
+
+    public function test_primary_wins_accepts_the_description_the_remote_store_sanitized(): void
+    {
+        $local = '<p>Watch it</p><iframe src="https://www.youtube.com/embed/x"></iframe><p>Specs</p>';
+        [$result, $sent_body, $closed] = $this->runPrimaryWinsDescriptionRepair($local, '<p>Watch it</p><p>Specs</p>', 1);
+
+        $this->assertTrue($result['success'], $result['message'] ?? '');
+        $this->assertSame($local, $sent_body['description'], 'The full description is still sent');
+        $this->assertCount(1, $closed, 'The conflict is resolved');
     }
 
     public function test_saves_remote_product_id_mapping_after_successful_sync(): void
@@ -1197,6 +1230,7 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         $product->shouldReceive('get_children')->andReturn([]);
 
         Functions\when('wp_get_attachment_url')->justReturn('https://example.com/uploads/main.jpg');
+        Functions\when('get_the_title')->justReturn('');
         Functions\when('get_the_terms')->justReturn([]);
         Functions\when('wp_get_post_terms')->justReturn([]);
 
@@ -2664,6 +2698,248 @@ class SyncEngineSyncProductToStoreTest extends WC_Multi_Store_TestCase
         ]);
         $this->assertFalse($result['success']);
         $this->assertSame('Could not save accepted remote version', $result['message']);
+    }
+
+    // ── linked products (upsells, cross-sells) ─────────────────────
+
+    /**
+     * Full product sync with one upsell and one cross-sell. Returns the
+     * body of the product update, or null when none was sent.
+     */
+    private function syncProductWithLinks(callable $skuLookup): ?array
+    {
+        $this->mockWpdbForSyncHistory();
+
+        $product = $this->mockPriceQuantityProduct();
+        $this->allowFullProductFields($product);
+        $product->shouldReceive('get_catalog_visibility')->andReturn('visible');
+        $product->shouldReceive('is_featured')->andReturn(false);
+        $product->shouldReceive('get_parent_id')->andReturn(0);
+        $product->shouldReceive('get_upsell_ids')->with('edit')->andReturn([11, 12]);
+        $product->shouldReceive('get_cross_sell_ids')->with('edit')->andReturn([13]);
+
+        $linked = ['CUP' => 11, 'SAUCER' => 12, 'SPOON' => 13];
+        Functions\when('wc_get_product')->alias(function ($id) use ($linked) {
+            $sku = array_search($id, $linked, true);
+            if ($sku === false) {
+                return false;
+            }
+            $item = \Mockery::mock('WC_Product');
+            $item->shouldReceive('get_sku')->andReturn($sku);
+            return $item;
+        });
+        Functions\when('wp_get_attachment_url')->justReturn('');
+        Functions\when('get_the_terms')->justReturn([]);
+        Functions\when('wp_get_post_terms')->justReturn([]);
+
+        Functions\when('wp_remote_get')->alias(function ($url) use ($skuLookup) {
+            if ($readback = $this->readbackResponse($url)) {
+                return $readback;
+            }
+            parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+            if (($query['sku'] ?? '') !== 'SKU-1') {
+                return $skuLookup($query['sku'] ?? '');
+            }
+            return ['response' => ['code' => 200], 'body' => json_encode([['id' => 555, 'sku' => 'SKU-1']])];
+        });
+
+        $sent_body = null;
+        Functions\when('wp_remote_request')->alias(function ($url, $args) use (&$sent_body) {
+            $sent_body = json_decode($args['body'], true);
+            return [
+                'response' => ['code' => 200],
+                'body' => json_encode(['id' => 555, 'sku' => 'SKU-1', 'status' => 'publish']),
+            ];
+        });
+
+        $this->expectProductReadback();
+        $engine = new WC_Multi_Store_Sync_Engine();
+        $result = $engine->sync_product_to_store(
+            $product,
+            'https://store1.com',
+            ['consumer_key' => 'ck', 'consumer_secret' => 'cs'],
+            'full_product'
+        );
+        $this->assertTrue($result['success'], $result['message'] ?? '');
+
+        return $sent_body;
+    }
+
+    public function test_full_sync_sends_upsells_and_cross_sells_as_remote_ids_found_by_sku(): void
+    {
+        $asked = [];
+        $sent = $this->syncProductWithLinks(function (string $skus) use (&$asked) {
+            $asked[] = $skus;
+            // SAUCER does not exist on the remote store yet.
+            return ['response' => ['code' => 200], 'body' => json_encode([
+                ['id' => 801, 'sku' => 'CUP'],
+                ['id' => 803, 'sku' => 'SPOON'],
+            ])];
+        });
+
+        $this->assertSame(['CUP,SAUCER,SPOON'], $asked);
+        $this->assertSame([801], $sent['upsell_ids'], 'A linked product missing remotely is left out');
+        $this->assertSame([803], $sent['cross_sell_ids']);
+    }
+
+    public function test_full_sync_leaves_remote_links_alone_when_the_sku_lookup_fails(): void
+    {
+        $sent = $this->syncProductWithLinks(fn() => [
+            'response' => ['code' => 400],
+            'body' => json_encode(['code' => 'rest_invalid_param', 'message' => 'Bad request']),
+        ]);
+
+        $this->assertArrayNotHasKey('upsell_ids', $sent);
+        $this->assertArrayNotHasKey('cross_sell_ids', $sent);
+        $this->assertArrayHasKey('sku', $sent, 'The rest of the product is still sent');
+    }
+
+    // ── brands and global attributes ───────────────────────────────
+
+    /**
+     * Full sync of a product with one global attribute (pa_color) and one
+     * brand. $remote answers the remote store's GETs by endpoint.
+     */
+    private function syncProductWithBrandAndGlobalAttribute(callable $remote, bool $expectWrite = true): array
+    {
+        $this->mockWpdbForSyncHistory();
+
+        $attribute = \Mockery::mock('WC_Product_Attribute');
+        $attribute->shouldReceive('get_name')->andReturn('pa_color');
+        $attribute->shouldReceive('get_position')->andReturn(0);
+        $attribute->shouldReceive('get_visible')->andReturn(true);
+        $attribute->shouldReceive('get_variation')->andReturn(false);
+        $attribute->shouldReceive('is_taxonomy')->andReturn(true);
+        $attribute->shouldReceive('get_taxonomy_object')->andReturn((object) ['attribute_label' => 'Color']);
+        $attribute->shouldReceive('get_terms')->andReturn([(object) ['name' => 'Red']]);
+        $attribute->shouldReceive('get_options')->andReturn([5]);
+
+        $product = $this->mockPriceQuantityProduct();
+        $this->allowFullProductFields($product);
+        $product->shouldReceive('get_catalog_visibility')->andReturn('visible');
+        $product->shouldReceive('is_featured')->andReturn(false);
+        $product->shouldReceive('get_parent_id')->andReturn(0);
+        $product->shouldReceive('get_attributes')->andReturn(['pa_color' => $attribute]);
+
+        $brand = new WP_Term();
+        $brand->term_id = 3;
+        $brand->name = 'Acme';
+        $brand->slug = 'acme';
+        Functions\when('taxonomy_exists')->alias(fn($t) => $t === 'product_brand');
+        Functions\when('wp_get_post_terms')->alias(fn($id, $tax) => $tax === 'product_brand' ? [$brand] : []);
+        Functions\when('wc_attribute_taxonomy_slug')->alias(fn($s) => str_starts_with($s, 'pa_') ? substr($s, 3) : $s);
+        Functions\when('wc_attribute_label')->justReturn('Color');
+        Functions\when('wp_list_pluck')->alias(fn($list, $field) => array_map(fn($item) => $item->$field, $list));
+        Functions\when('wp_get_attachment_url')->justReturn('');
+        Functions\when('get_the_terms')->justReturn([]);
+
+        Functions\when('wp_remote_get')->alias(function ($url) use ($remote) {
+            if ($readback = $this->readbackResponse($url)) {
+                return $readback;
+            }
+            $path = (string) parse_url($url, PHP_URL_PATH);
+            if (str_ends_with($path, '/products')) {
+                return ['response' => ['code' => 200], 'body' => json_encode([['id' => 555, 'sku' => 'SKU-1']])];
+            }
+            return $remote($path);
+        });
+
+        $sent_body = null;
+        Functions\when('wp_remote_request')->alias(function ($url, $args) use (&$sent_body) {
+            $sent_body = json_decode($args['body'], true);
+            return [
+                'response' => ['code' => 200],
+                'body' => json_encode(['id' => 555, 'sku' => 'SKU-1', 'status' => 'publish']),
+            ];
+        });
+
+        if ($expectWrite) {
+            $this->expectProductReadback();
+        }
+        $engine = new WC_Multi_Store_Sync_Engine();
+        $result = $engine->sync_product_to_store(
+            $product,
+            'https://store1.com',
+            ['consumer_key' => 'ck', 'consumer_secret' => 'cs'],
+            'full_product'
+        );
+
+        return ['result' => $result, 'sent' => $sent_body];
+    }
+
+    public function test_full_sync_sends_global_attributes_with_the_remote_id_and_brands_by_remote_id(): void
+    {
+        $sync = $this->syncProductWithBrandAndGlobalAttribute(function (string $path) {
+            $body = match (true) {
+                str_ends_with($path, '/products/attributes') => [['id' => 7, 'name' => 'Color', 'slug' => 'pa_color']],
+                str_ends_with($path, '/products/brands') => [['id' => 42, 'slug' => 'acme']],
+                default => [],
+            };
+            return ['response' => ['code' => 200], 'body' => json_encode($body)];
+        });
+        $this->assertTrue($sync['result']['success'], $sync['result']['message'] ?? '');
+        $sent = $sync['sent'];
+
+        $this->assertSame(7, $sent['attributes'][0]['id']);
+        $this->assertSame(['Red'], $sent['attributes'][0]['options']);
+        $this->assertArrayNotHasKey('_taxonomy', $sent['attributes'][0]);
+        $this->assertSame([['id' => 42]], $sent['brands']);
+    }
+
+    public function test_full_sync_fails_when_the_remote_attributes_cannot_be_loaded(): void
+    {
+        $sync = $this->syncProductWithBrandAndGlobalAttribute(fn(string $path) => str_ends_with($path, '/products/attributes')
+            ? ['response' => ['code' => 403], 'body' => json_encode(['code' => 'forbidden', 'message' => 'No access'])]
+            : ['response' => ['code' => 200], 'body' => json_encode([['id' => 42, 'slug' => 'acme']])], false);
+
+        $this->assertFalse($sync['result']['success']);
+        $this->assertStringContainsString('global attributes', $sync['result']['message']);
+        $this->assertNull($sync['sent'], 'A global attribute is never sent as a custom one');
+    }
+
+    public function test_full_sync_leaves_brands_alone_when_the_remote_brands_cannot_be_read(): void
+    {
+        $sync = $this->syncProductWithBrandAndGlobalAttribute(fn(string $path) => match (true) {
+            str_ends_with($path, '/products/attributes') => ['response' => ['code' => 200], 'body' => json_encode([['id' => 7, 'name' => 'Color', 'slug' => 'pa_color']])],
+            default => ['response' => ['code' => 403], 'body' => json_encode(['code' => 'forbidden', 'message' => 'No access'])],
+        });
+
+        $this->assertTrue($sync['result']['success'], $sync['result']['message'] ?? '');
+        $this->assertArrayNotHasKey('brands', $sync['sent']);
+        $this->assertSame(7, $sync['sent']['attributes'][0]['id'], 'The rest of the product is still sent');
+    }
+
+    public function test_full_sync_sends_no_brands_to_a_store_without_them(): void
+    {
+        $sync = $this->syncProductWithBrandAndGlobalAttribute(fn(string $path) => match (true) {
+            str_ends_with($path, '/products/attributes') => ['response' => ['code' => 200], 'body' => json_encode([['id' => 7, 'name' => 'Color', 'slug' => 'pa_color']])],
+            default => ['response' => ['code' => 404], 'body' => json_encode(['code' => 'rest_no_route', 'message' => 'No route'])],
+        });
+
+        $this->assertTrue($sync['result']['success'], $sync['result']['message'] ?? '');
+        $this->assertArrayNotHasKey('brands', $sync['sent']);
+    }
+
+    public function test_full_sync_creates_a_missing_global_attribute_before_sending_the_product(): void
+    {
+        $created = null;
+        Functions\when('wp_remote_post')->alias(function ($url, $args) use (&$created) {
+            $created = [$url, json_decode($args['body'], true)];
+            return ['response' => ['code' => 201], 'body' => json_encode(['id' => 31, 'name' => 'Color', 'slug' => 'pa_color'])];
+        });
+        Functions\when('wc_get_attribute_taxonomies')->justReturn([
+            (object) ['attribute_name' => 'color', 'attribute_label' => 'Color', 'attribute_type' => 'select', 'attribute_orderby' => 'menu_order', 'attribute_public' => 1],
+        ]);
+
+        $sync = $this->syncProductWithBrandAndGlobalAttribute(fn(string $path) => match (true) {
+            str_ends_with($path, '/products/brands') => ['response' => ['code' => 200], 'body' => json_encode([['id' => 42, 'slug' => 'acme']])],
+            default => ['response' => ['code' => 200], 'body' => '[]'],
+        });
+
+        $this->assertTrue($sync['result']['success'], $sync['result']['message'] ?? '');
+        $this->assertStringEndsWith('/products/attributes', (string) parse_url($created[0], PHP_URL_PATH));
+        $this->assertSame(['name' => 'Color', 'slug' => 'color', 'type' => 'select', 'order_by' => 'menu_order', 'has_archives' => true], $created[1]);
+        $this->assertSame(31, $sync['sent']['attributes'][0]['id']);
     }
 
 }

@@ -130,6 +130,56 @@ class SyncEngineHistoryLoggingTest extends WC_Multi_Store_TestCase
         $this->assertStringNotContainsString('slug=', $urls[0]);
     }
 
+    public function test_restoration_searches_the_remote_trash(): void
+    {
+        $urls = [];
+        $this->remote(function ($url) use (&$urls) {
+            $urls[] = $url;
+            return str_contains($url, 'status=trash') ? [['id' => 900, 'status' => 'trash']] : [];
+        });
+
+        $result = $this->engine->restore_product_on_store(77, 'R-77', self::STORE, self::CONFIG);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('restored', $result['action']);
+        $this->assertSame(900, $result['remote_id']);
+        $this->assertStringContainsString('status=trash', $urls[0]);
+    }
+
+    public function test_permanent_deletion_finds_a_product_already_in_the_remote_trash(): void
+    {
+        Functions\when('get_option')->alias(fn($option, $default = false) => $option === 'wc_multi_store_sync_settings'
+            ? ['enabled' => true, 'auth_method' => 'query_string', 'match_products_by' => 'sku', 'deletion_mode' => 'force']
+            : $default);
+        WC_Multi_Store_Settings::clear_static_cache();
+        $urls = [];
+        $this->remote(function ($url) use (&$urls) {
+            $urls[] = $url;
+            return str_contains($url, 'status=trash') ? [['id' => 345, 'status' => 'trash']] : [];
+        });
+
+        $result = $this->engine->delete_product_from_store(12, 'SKU-12', self::STORE, self::CONFIG, 'hook');
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('deleted permanently', $result['action']);
+        $this->assertCount(2, $urls);
+        $this->assertStringContainsString('status=trash', $urls[1]);
+    }
+
+    public function test_deletion_to_the_trash_does_not_look_in_the_trash(): void
+    {
+        $urls = [];
+        $this->remote(function ($url) use (&$urls) {
+            $urls[] = $url;
+            return [];
+        });
+
+        $result = $this->engine->delete_product_from_store(12, 'SKU-12', self::STORE, self::CONFIG, 'hook');
+
+        $this->assertSame('skipped', $result['action']);
+        $this->assertCount(1, $urls);
+    }
+
     public function test_restoration_history_uses_restore_type(): void
     {
         $this->remote(fn() => [['id' => 900, 'status' => 'trash']]);

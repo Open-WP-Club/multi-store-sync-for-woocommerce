@@ -74,6 +74,21 @@ class WC_Multi_Store_Sync_Engine {
     private WC_Multi_Store_Variation_Synchronizer $variation_sync;
 
     /**
+     * Finds upsells, cross-sells and grouped products on remote stores by SKU
+     */
+    private WC_Multi_Store_Linked_Products_Resolver $linked_products;
+
+    /**
+     * Finds brands on remote stores by slug
+     */
+    private WC_Multi_Store_Brand_Resolver $brands;
+
+    /**
+     * Gives global attributes the remote store's attribute IDs
+     */
+    private WC_Multi_Store_Global_Attribute_Resolver $attribute_ids;
+
+    /**
      * Constructor
      *
      * @param WC_Multi_Store_API_Client|null $api_client API client instance
@@ -87,7 +102,10 @@ class WC_Multi_Store_Sync_Engine {
         $this->extractor = new WC_Multi_Store_Product_Extractor();
         $this->transformer = new WC_Multi_Store_Product_Transformer();
         $this->remote_manager = new WC_Multi_Store_Remote_Product_Manager();
-        $this->variation_sync = new WC_Multi_Store_Variation_Synchronizer($this->extractor, $this->transformer);
+        $this->attribute_ids = new WC_Multi_Store_Global_Attribute_Resolver();
+        $this->variation_sync = new WC_Multi_Store_Variation_Synchronizer($this->extractor, $this->transformer, $this->attribute_ids);
+        $this->linked_products = new WC_Multi_Store_Linked_Products_Resolver();
+        $this->brands = new WC_Multi_Store_Brand_Resolver();
     }
 
     /**
@@ -297,7 +315,10 @@ class WC_Multi_Store_Sync_Engine {
             if (empty($result['id'])) {
                 return new \WP_Error('image_upload_failed', sprintf('Image %d upload returned no attachment ID', $attachment_id));
             }
-            $uploaded[] = ['id' => $result['id'], 'position' => $image['position'] ?? $index];
+            $uploaded[] = array_merge(
+                array_intersect_key($image, array_flip(['name', 'alt'])),
+                ['id' => $result['id'], 'position' => $image['position'] ?? $index]
+            );
         }
         return $uploaded;
     }
@@ -710,6 +731,37 @@ class WC_Multi_Store_Sync_Engine {
         } catch (\RuntimeException $e) {
             return new \WP_Error('product_data_failed', $e->getMessage());
         }
+
+        // Upsells, cross-sells and grouped products, matched on the remote
+        // store by SKU. If the remote store cannot be asked, the links there
+        // are left as they are rather than cleared.
+        if ($sync_type === 'full_product') {
+            $linked = $this->linked_products->resolve($api, $product, $store_url);
+            if (is_wp_error($linked)) {
+                $this->logger->warning(sprintf(
+                    'Could not look up linked products of %s on %s, links left unchanged: %s',
+                    $product->get_sku(),
+                    $store_url,
+                    $linked->get_error_message()
+                ));
+            } else {
+                $product_data = array_merge($product_data, $linked);
+            }
+
+            // Brands, matched on the remote store by slug
+            $brands = $this->brands->resolve($api, $product, $store_url, (bool) ($settings['category_auto_create'] ?? true));
+            if (is_wp_error($brands)) {
+                $this->logger->warning(sprintf(
+                    'Could not match the brands of %s on %s, brands left unchanged: %s',
+                    $product->get_sku(),
+                    $store_url,
+                    $brands->get_error_message()
+                ));
+            } elseif ($brands !== null) {
+                $product_data['brands'] = $brands;
+            }
+        }
+
         foreach ($preserved_fields as $field) {
             unset($product_data[$field]);
         }
@@ -737,6 +789,13 @@ class WC_Multi_Store_Sync_Engine {
 
         if ($is_update && !$resolving_conflict && !WC_Multi_Store_Settings::is_primary_authoritative() && $sync_source !== 'manual_test' && in_array($sync_type, ['full_product', 'price_quantity_categories'], true)) {
             $product_data = $this->omit_unchanged_product_fields($product, $product_data, $remote_product, $settings, $store_url, $sync_type);
+        }
+
+        // Global attributes need the remote store's attribute IDs, or they
+        // would be saved there as custom attributes of the product.
+        $product_data = $this->attribute_ids->resolve($api, $store_url, $product_data);
+        if (is_wp_error($product_data)) {
+            return $product_data;
         }
 
         // Filter categories if auto-create is disabled (only if categories are being sent)
@@ -823,6 +882,12 @@ class WC_Multi_Store_Sync_Engine {
                         // The view-context GET returns descriptions through wpautop()
                         // and do_shortcode(), and kses encodes entities on save, so
                         // compare the text rather than the exact markup.
+                        // WooCommerce's REST API saves descriptions through
+                        // wp_kses_post(), which drops iframes, scripts, styles,
+                        // forms and event attributes: expect what it keeps.
+                        if ($field !== 'name' && is_string($expected)) {
+                            $expected = wp_kses_post($expected);
+                        }
                         $matches = self::normalize_repair_text($expected) === self::normalize_repair_text($actual);
                         if (!$matches && $field !== 'name') {
                             // Shortcodes expand in view context: re-read the stored value once.
@@ -1927,6 +1992,23 @@ class WC_Multi_Store_Sync_Engine {
 
         $remote_product = !empty($result) ? $result[0] : null;
 
+        // A product already in the remote trash is left out of that search.
+        // Deleting it permanently must still find it there.
+        if (!$remote_product && $deletion_mode === 'force') {
+            $result = $api->get_products($search_value, $match_by, ['status' => 'trash']);
+            $api_calls++; // Trash search call
+            if (is_wp_error($result)) {
+                $message = 'Failed to search the remote trash: ' . $result->get_error_message();
+                $this->log_operation_history($log + ['status' => 'error', 'message' => $message, 'api_calls' => $api_calls]);
+
+                return [
+                    'success' => false,
+                    'message' => $message,
+                ];
+            }
+            $remote_product = !empty($result) ? $result[0] : null;
+        }
+
         if (!$remote_product) {
             $message = 'Product not found on remote store (nothing to delete)';
             $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
@@ -2116,8 +2198,9 @@ class WC_Multi_Store_Sync_Engine {
             ];
         }
 
-        // Search for the product
-        $result = $api->get_products($search_value, $match_by);
+        // Search the remote trash: WooCommerce leaves trashed products out
+        // of a search unless it asks for that status.
+        $result = $api->get_products($search_value, $match_by, ['status' => 'trash']);
         $api_calls++; // Search call
 
         if (is_wp_error($result)) {
@@ -2133,7 +2216,7 @@ class WC_Multi_Store_Sync_Engine {
         $remote_product = !empty($result) ? $result[0] : null;
 
         if (!$remote_product) {
-            $message = 'Product not found on remote store (nothing to restore)';
+            $message = 'Product not found in the remote store trash (nothing to restore)';
             $this->log_operation_history($log + ['status' => 'success', 'message' => $message, 'api_calls' => $api_calls]);
 
             $this->logger->info('Product not found on remote store ' . $store_url . ': ' . $product_sku);

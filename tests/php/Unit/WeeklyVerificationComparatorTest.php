@@ -15,6 +15,8 @@ use Brain\Monkey\Functions;
 
 class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -54,6 +56,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_scalar_fields_no_discrepancy_when_all_match(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_name')->andReturn('Widget');
         $product->shouldReceive('get_status')->andReturn('publish');
         $product->shouldReceive('is_featured')->andReturn(false);
@@ -80,6 +83,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_scalar_fields_detects_name_mismatch(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_name')->andReturn('Widget');
         $product->shouldReceive('get_status')->andReturn('publish');
         $product->shouldReceive('is_featured')->andReturn(false);
@@ -112,6 +116,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
         // A remote status of '' (empty string, not null) MUST still be compared and
         // flagged, whereas a genuinely absent/null field must be skipped.
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_name')->andReturn('Widget');
         $product->shouldReceive('get_status')->andReturn('publish');
         $product->shouldReceive('is_featured')->andReturn(false);
@@ -140,6 +145,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_description_fields_no_discrepancy_when_equal(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_description')->andReturn('Full description text.');
         $product->shouldReceive('get_short_description')->andReturn('Short text.');
 
@@ -157,6 +163,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         // Regression guard: CRLF vs LF and surrounding whitespace must NOT be flagged.
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_description')->andReturn("Line one\r\nLine two");
         $product->shouldReceive('get_short_description')->andReturn('  Short text.  ');
 
@@ -173,6 +180,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_description_fields_detects_real_mismatch(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_description')->andReturn('Original description.');
         $product->shouldReceive('get_short_description')->andReturn('Short.');
 
@@ -194,6 +202,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_weight_no_discrepancy_when_equal(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_weight')->andReturn(true);
         $product->shouldReceive('get_weight')->andReturn('2.5');
 
@@ -208,6 +217,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         // Regression guard: 0.0001 tolerance must absorb tiny float rounding noise.
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_weight')->andReturn(true);
         $product->shouldReceive('get_weight')->andReturn('2.50000');
 
@@ -221,6 +231,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_weight_detects_mismatch_beyond_tolerance(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_weight')->andReturn(true);
         $product->shouldReceive('get_weight')->andReturn('2.5');
 
@@ -237,6 +248,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_weight_skips_when_product_has_no_weight(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_weight')->andReturn(false);
 
         $remote = (object) ['weight' => '99'];
@@ -251,6 +263,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_dimensions_no_discrepancy_when_equal(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_dimensions')->andReturn(true);
         $product->shouldReceive('get_length')->andReturn('10');
         $product->shouldReceive('get_width')->andReturn('5');
@@ -266,6 +279,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_dimensions_within_float_tolerance_is_not_flagged(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_dimensions')->andReturn(true);
         $product->shouldReceive('get_length')->andReturn('10.00000');
         $product->shouldReceive('get_width')->andReturn('5');
@@ -281,6 +295,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_dimensions_detects_single_field_mismatch(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_dimensions')->andReturn(true);
         $product->shouldReceive('get_length')->andReturn('10');
         $product->shouldReceive('get_width')->andReturn('5');
@@ -299,6 +314,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_dimensions_skips_when_product_has_no_dimensions(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('has_dimensions')->andReturn(false);
 
         $remote = (object) ['dimensions' => ['length' => '999', 'width' => '999', 'height' => '999']];
@@ -314,6 +330,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         // Regression guard: order must not cause a false positive; both sides are sorted.
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_tag_ids')->andReturn([1, 2, 3]);
 
         Functions\when('get_terms')->justReturn([
@@ -338,6 +355,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_tags_detects_missing_and_extra_tags(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_tag_ids')->andReturn([1, 2]);
 
         Functions\when('get_terms')->justReturn([
@@ -363,6 +381,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_tags_skips_when_product_has_no_tags(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_tag_ids')->andReturn([]);
 
         $remote = (object) ['tags' => [['slug' => 'whatever']]];
@@ -375,6 +394,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_tags_matches_by_name_when_configured(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_tag_ids')->andReturn([1]);
 
         Functions\when('get_terms')->justReturn([
@@ -394,6 +414,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         // Regression guard: order must not cause a false positive; both sides are sorted.
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_image_id')->andReturn(10);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([11, 12]);
 
@@ -422,6 +443,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_images_detects_missing_and_extra(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_image_id')->andReturn(10);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([]);
 
@@ -446,6 +468,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_images_strips_query_string_before_comparing(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_image_id')->andReturn(10);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([]);
 
@@ -465,6 +488,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
         // Regression guard: option order (and attribute key order) must not cause
         // a false positive; both sides are sorted and ksorted.
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_attributes')->andReturn([
             'color' => ['Red', 'Blue', 'Green'],
             'size' => ['Large', 'Small'],
@@ -485,6 +509,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_attributes_detects_mismatch(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_attributes')->andReturn([
             'color' => ['Red', 'Blue'],
         ]);
@@ -506,6 +531,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     public function test_compare_attributes_no_discrepancy_when_no_attributes_either_side(): void
     {
         $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
         $product->shouldReceive('get_attributes')->andReturn([]);
 
         $remote = (object) []; // no 'attributes' property at all
@@ -523,6 +549,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
         Functions\when('wp_count_posts')->alias(fn() => (object) ['publish' => 1]);
         Functions\when('wc_get_product')->alias(function ($id) {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_id')->andReturn($id);
             $product->shouldReceive('get_sku')->andReturn('TEST-SKU');
             $product->shouldReceive('get_slug')->andReturn('test-product');
@@ -597,6 +624,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         Functions\when('wc_get_product')->alias(function ($id) {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_id')->andReturn($id);
             $product->shouldReceive('get_sku')->andReturn('SKU-STOCK');
             $product->shouldReceive('get_slug')->andReturn('stock-product');
@@ -649,6 +677,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         Functions\when('wc_get_product')->alias(function ($id) {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_id')->andReturn($id);
             $product->shouldReceive('get_sku')->andReturn('MISSING-SKU');
             $product->shouldReceive('get_slug')->andReturn('missing-product');
@@ -687,6 +716,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         Functions\when('wc_get_product')->alias(function ($id) {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_id')->andReturn($id);
             $product->shouldReceive('get_sku')->andReturn('PRICE-SKU');
             $product->shouldReceive('get_slug')->andReturn('price-product');
@@ -737,6 +767,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
     {
         Functions\when('wc_get_product')->alias(function () {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_sku')->andReturn('');
             return $product;
         });
@@ -773,6 +804,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
         Functions\when('esc_html')->alias(fn($text) => htmlspecialchars((string) $text, ENT_QUOTES, 'UTF-8'));
         Functions\when('wc_get_product')->alias(function ($id) {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_id')->andReturn($id);
             $product->shouldReceive('get_sku')->andReturn('ERROR-SKU');
             $product->shouldReceive('get_slug')->andReturn('error-product');
@@ -833,6 +865,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
 
         Functions\when('wc_get_product')->alias(function ($id) {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_id')->andReturn($id);
             $product->shouldReceive('get_sku')->andReturn(''); // e.g. a service/digital product
             $product->shouldReceive('get_slug')->andReturn('service-product');
@@ -892,6 +925,7 @@ class WeeklyVerificationComparatorTest extends WC_Multi_Store_TestCase
 
         Functions\when('wc_get_product')->alias(function () {
             $product = \Mockery::mock('WC_Product');
+            $this->allowFullProductFields($product);
             $product->shouldReceive('get_sku')->andReturn('');
             $product->shouldReceive('get_slug')->andReturn('');
             return $product;

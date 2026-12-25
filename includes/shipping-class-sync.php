@@ -356,7 +356,13 @@ class WC_Multi_Store_Shipping_Class_Sync {
      * Get the shipping class slug for a product (used during product sync)
      */
     public static function get_product_shipping_class_slug(WC_Product $product): string {
-        $shipping_class_id = $product->get_shipping_class_id();
+        return self::get_shipping_class_slug_by_id((int) $product->get_shipping_class_id());
+    }
+
+    /**
+     * Slug of a shipping class, or an empty string for none.
+     */
+    public static function get_shipping_class_slug_by_id(int $shipping_class_id): string {
         if (!$shipping_class_id) {
             return '';
         }

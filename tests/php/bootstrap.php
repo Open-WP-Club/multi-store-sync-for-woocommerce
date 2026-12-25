@@ -399,6 +399,9 @@ require_once $plugin_root . '/includes/webhook-log-type.php';
 require_once $plugin_root . '/includes/webhook-logger.php';
 require_once $plugin_root . '/includes/webhook-receiver.php';
 require_once $plugin_root . '/includes/remote-product-manager.php';
+require_once $plugin_root . '/includes/linked-products-resolver.php';
+require_once $plugin_root . '/includes/global-attribute-resolver.php';
+require_once $plugin_root . '/includes/brand-resolver.php';
 require_once $plugin_root . '/includes/variation-synchronizer.php';
 require_once $plugin_root . '/includes/stock-update-tracker.php';
 require_once $plugin_root . '/includes/stock-verifier.php';
@@ -451,6 +454,13 @@ if (!class_exists('WP_CLI')) {
         public static function error(string $message): void {
             self::$logged[] = ['error', $message];
             throw new \RuntimeException($message);
+        }
+        /** Like real WP-CLI: --yes answers the question; without it a test cannot answer. */
+        public static function confirm(string $question, array $assoc_args = []): void {
+            self::$logged[] = ['confirm', $question];
+            if (empty($assoc_args['yes'])) {
+                throw new \RuntimeException('Confirmation needed: ' . $question);
+            }
         }
     }
 }

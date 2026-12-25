@@ -221,7 +221,8 @@ class WC_Multi_Store_Category_Deletion_Sync {
                     continue;
                 }
 
-                // Delete the local product
+                // Delete the local product; its remote deletion is queued above
+                WC_Multi_Store_Hooks::mark_deletion_queued((int) $product_id);
                 wp_delete_post($product_id, true);
             }
 

@@ -38,6 +38,18 @@
     "scripts": {
         "test": "phpunit",
         "test:coverage": "phpunit --coverage-html coverage",
+        "test:e2e": [
+            "Composer\\Config::disableProcessTimeout",
+            "bash tests/integration/run.sh"
+        ],
+        "test:e2e:fields": [
+            "Composer\\Config::disableProcessTimeout",
+            "WC_MSS_ONLY=product-fields bash tests/integration/run.sh"
+        ],
+        "test:e2e:workflows": [
+            "Composer\\Config::disableProcessTimeout",
+            "WC_MSS_ONLY=workflows bash tests/integration/run.sh"
+        ],
         "lint": "parallel-lint --exclude vendor --exclude node_modules .",
         "phpstan": "phpstan analyse --memory-limit=2G",
         "phpcs": "phpcs",
@@ -62,6 +74,9 @@
         }
     },
     "scripts-descriptions": {
-        "check": "Run the CI checks: syntax, PHPStan, PHPCS, PHPUnit and the JS tests."
+        "check": "Run the CI checks: syntax, PHPStan, PHPCS, PHPUnit and the JS tests.",
+        "test:e2e": "Run the Docker integration tests against two local WooCommerce stores.",
+        "test:e2e:fields": "Run only the product fields scenario of the Docker integration tests.",
+        "test:e2e:workflows": "Run only the everyday workflows end-to-end scenario against two local WooCommerce stores in Docker."
     }
 }

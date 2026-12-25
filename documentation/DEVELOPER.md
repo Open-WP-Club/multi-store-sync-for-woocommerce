@@ -724,9 +724,32 @@ WC_MSS_PHP_VERSION=8.3 WC_MSS_CACHE_MODE=none bash tests/integration/run.sh
 
 # Persistent Redis object cache (Redis Object Cache drop-in with Predis)
 WC_MSS_PHP_VERSION=8.5 WC_MSS_CACHE_MODE=redis bash tests/integration/run.sh
+
+# Only the product fields or the workflows scenario (a few minutes each), or everything
+composer test:e2e:fields
+composer test:e2e:workflows
+composer test:e2e
 ```
 
-GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache on every push and before every release. The scenarios cover two-store sync, scheduled callbacks, propagation retries after a partial webhook enqueue, stock approvals and returns, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
+The product fields scenario (`tests/integration/product-fields.php`) builds a catalog on the main store, runs full syncs to the second store twice, and reads the result there: every product and variation field, the sale schedule, images with their alt text, categories, tags, brands, global attributes kept global (and created when missing), and upsells, cross-sells and grouped products matched by SKU. It then removes data on the main store, syncs again and checks that the second store cleared it.
+
+The workflows scenario (`tests/integration/workflows.sh` with `workflows.php`) runs everyday use through the plugin's real hooks, queue, Action Scheduler jobs and WP-CLI commands, and checks the second store through its REST API after each step:
+
+- Saving, pricing and stock changes queue the product, and the queue sends it. Variations queue their parent. Drafts and saves with automatic sync off queue nothing.
+- Each sync type (`quantity`, `price_quantity`, `price_quantity_categories`, `full_product`) sends only its own fields.
+- Store rules: pricing rules, stock allocation, mapped categories, tags and attributes, custom fields, and excluded categories, for products and variations.
+- Publishing, unpublishing, private, trash, restore, permanent deletion (also from the trash and through category deletion), and deleting one variation.
+- A store that rejects the keys: retries with backoff, the dead letter queue, the circuit breaker, an inactive store, and recovery with `wp mss stores reset` and `wp mss dlq retry`.
+- Weekly verification finding remote drift, and Primary Site Wins correcting it.
+- Conflicts blocked, overwritten, kept and repaired by Primary Site Wins.
+- The orphan scan and cleanup, which keeps products that have a local copy again.
+- Local orders, refunds and cancellations changing stock on both stores. Orders placed on the second store imported and updated.
+- Health check, sync profiles, admin bulk actions, downloadable files, the queue job of Action Scheduler, and stock checks after a sync.
+- The `wp mss` commands: `stores`, `sync` (by SKU, category, store and type, and dry runs), `queue`, `audit-links`, `history`, `verify`, `dlq` and `config` export and import with and without keys.
+
+It uses the second store under the name `target.test`, which the plugin accepts over plain HTTP as a development host.
+
+GitHub Actions runs the PHP 8.3 scenario with the default WordPress cache on every push and before every release. The scenarios cover two-store sync, every product field a full sync carries or clears, everyday workflows and the WP-CLI commands, scheduled callbacks, propagation retries after a partial webhook enqueue, stock approvals and returns, concurrent queue claims, cross-process rate limits, HTTP redirects, and database and archive upgrades. You can run them locally with PHP 8.3, 8.4, or 8.5 and either cache mode.
 
 ---
 

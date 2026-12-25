@@ -301,6 +301,7 @@ Prevent specific products from syncing to a store based on categories or tags.
 - Sale price
 - Stock quantity
 - Stock status
+- Name and slug, only when they differ on the remote store
 
 **Use When:**
 - Price changes
@@ -316,6 +317,7 @@ Prevent specific products from syncing to a store based on categories or tags.
 **Syncs:**
 - Stock quantity
 - Stock status
+- Name and slug, only when they differ on the remote store
 
 **Use When:**
 - Stock adjustments only
@@ -1097,29 +1099,44 @@ Navigate to **Multi-Store Sync > Settings > Config**.
 
 ## WP-CLI Reference
 
-All commands are under the `wp wc-mss` namespace.
+All commands are under the `wp mss` namespace. Commands that ask for confirmation accept `--yes`, so they can run from cron or scripts.
 
 ```bash
-# Trigger a sync for specific products or all products
-wp wc-mss sync [--product-ids=1,2,3] [--type=full_product] [--store=https://store.com]
+# Queue products for sync: all, one product, one SKU or one category (with its child categories unless --no-children)
+wp mss sync --all [--type=full_product|price_quantity|price_quantity_categories|quantity] [--store=https://store.com] [--dry-run]
+wp mss sync --product=123
+wp mss sync --sku=ABC-001 --type=quantity
+wp mss sync --category=shoes [--no-children]
 
 # Queue management
-wp wc-mss queue [--action=status|clear|process] [--status=pending|failed]
+wp mss queue status
+wp mss queue process [--batch-size=50] [--verbose]
+wp mss queue retry
+wp mss queue clear --yes
 
 # Store management
-wp wc-mss stores [--action=list|test] [--url=https://store.com]
+wp mss stores list [--format=table|json|csv]
+wp mss stores test --store=https://store.com
+wp mss stores reset --store=https://store.com   # close the circuit breaker
 
-# Run weekly verification manually
-wp wc-mss verify [--store=https://store.com]
+# Check and repair stored links to remote products (read-only without --repair)
+wp mss audit-links --store=https://store.com [--repair] [--product=123]
+
+# Run stock verification now
+wp mss verify [--store=https://store.com] [--limit=100]
 
 # View sync history
-wp wc-mss history [--limit=50] [--status=success|failed]
+wp mss history [--days=7] [--status=success|error] [--limit=20] [--format=table|json|csv]
 
-# Config import/export
-wp wc-mss config [--action=export|import] [--file=config.json]
+# Config export/import (API keys are left out unless --include-keys)
+wp mss config export --file=config.json [--include-keys]
+wp mss config import --file=config.json --yes
 
 # Dead Letter Queue management
-wp wc-mss dlq [--action=list|retry|retry-all|resolve]
+wp mss dlq list [--limit=20] [--format=table|json|csv]
+wp mss dlq stats
+wp mss dlq retry [--id=42] [--yes]
+wp mss dlq clear --yes
 ```
 
 ---

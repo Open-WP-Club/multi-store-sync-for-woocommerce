@@ -323,6 +323,52 @@ class VariationSynchronizerTest extends WC_Multi_Store_TestCase
     }
 
 
+    public function test_variation_global_attributes_are_sent_with_the_remote_attribute_id(): void
+    {
+        Functions\when('get_transient')->justReturn(false);
+        Functions\when('set_transient')->justReturn(true);
+        Functions\when('get_option')->justReturn([]);
+        Functions\when('wc_attribute_taxonomy_slug')->alias(fn($s) => str_starts_with($s, 'pa_') ? substr($s, 3) : $s);
+        Functions\when('wc_attribute_label')->justReturn('Color');
+
+        $variation = \Mockery::mock('WC_Product_Variation');
+        $variation->shouldReceive('get_sku')->andReturn('MUG-RED');
+        $variation->shouldReceive('get_image_id')->andReturn(0);
+        Functions\when('wc_get_product')->alias(fn($id) => $variation);
+
+        $extractor = \Mockery::mock('WC_Multi_Store_Product_Extractor');
+        $extractor->shouldReceive('build_variation_data')->andReturn([
+            'sku' => 'MUG-RED',
+            'attributes' => [
+                ['name' => 'Color', 'option' => 'Red', '_taxonomy' => 'pa_color'],
+                ['name' => 'finish', 'option' => 'Matte'],
+            ],
+        ]);
+        $synchronizer = new WC_Multi_Store_Variation_Synchronizer($extractor, \Mockery::mock('WC_Multi_Store_Product_Transformer'));
+
+        $product = \Mockery::mock('WC_Product');
+        $product->shouldReceive('is_type')->with('variable')->andReturn(true);
+        $product->shouldReceive('get_children')->andReturn([20]);
+
+        $sent = null;
+        $api = \Mockery::mock('WC_Multi_Store_API_Client');
+        $api->shouldReceive('get_product_variations')->once()->andReturn([]);
+        $api->shouldReceive('get')->once()->with('products/attributes', \Mockery::any())
+            ->andReturn([['id' => 7, 'name' => 'Color', 'slug' => 'pa_color']]);
+        $api->shouldReceive('batch_product_variations')->once()
+            ->andReturnUsing(function ($parent, $batch) use (&$sent) {
+                $sent = $batch['create'][0];
+                return ['create' => [['id' => 600]]];
+            });
+
+        $synchronizer->sync_variations($product, 100, $api, 'https://store.com');
+
+        $this->assertSame([
+            ['name' => 'Color', 'option' => 'Red', 'id' => 7],
+            ['name' => 'finish', 'option' => 'Matte'],
+        ], $sent['attributes']);
+    }
+
     // ─── Constructor ───────────────────────────────
 
     public function test_constructor_accepts_null_dependencies(): void

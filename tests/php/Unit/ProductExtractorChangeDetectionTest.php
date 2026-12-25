@@ -10,6 +10,8 @@ use Brain\Monkey\Functions;
 
 class ProductExtractorChangeDetectionTest extends WC_Multi_Store_TestCase
 {
+    use WC_Multi_Store_Mocks_Product_Fields;
+
     private const STORE_A = 'https://a.example.com';
     private const STORE_B = 'https://b.example.com';
 
@@ -43,6 +45,7 @@ class ProductExtractorChangeDetectionTest extends WC_Multi_Store_TestCase
             'image' => 0, 'gallery' => [], 'attrs' => [], 'type' => 'simple', 'defaults' => [],
         ];
         $p = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($p);
         $p->shouldReceive('get_id')->andReturn($o['id']);
         $p->shouldReceive('get_category_ids')->andReturn($o['cats']);
         $p->shouldReceive('get_tag_ids')->andReturn($o['tags']);
@@ -59,6 +62,7 @@ class ProductExtractorChangeDetectionTest extends WC_Multi_Store_TestCase
     private function attribute(string $name, array $options, bool $visible = true, bool $variation = false): \Mockery\MockInterface
     {
         $a = \Mockery::mock('WC_Product_Attribute');
+        $a->shouldReceive('get_position')->andReturn(0)->byDefault();
         $a->shouldReceive('get_name')->andReturn($name);
         $a->shouldReceive('get_options')->andReturn($options);
         $a->shouldReceive('get_visible')->andReturn($visible);
