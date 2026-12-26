@@ -1,0 +1,24 @@
+# Files left out of the plugin zip built by the release workflow.
+.git
+.github
+.githooks
+.claude
+.claude.md
+.gitignore
+.distignore
+.phpunit.cache
+.DS_Store
+node_modules
+tests
+documentation
+coverage
+/build-src
+/docs
+/composer.json
+/composer.lock
+/package.json
+/package-lock.json
+/patchwork.json
+/phpstan*
+/phpcs.xml.dist
+/phpunit.xml.dist
