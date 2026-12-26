@@ -1,19 +1,10 @@
 name: Plugin Check
 
-# Runs the official WordPress.org "Plugin Check" (PCP) tool — the same
-# checker family WordPress.org's automated release-review pipeline uses
-# for security/performance scanning. Free, official, Apache-2.0 licensed:
-# https://github.com/WordPress/plugin-check-action
-#
-# This plugin isn't distributed via the wp.org SVN repo (self-hosted via
-# GitHub Releases), so the "plugin_repo" category (readme.txt format,
-# trademarks, self-hosted-updater flag, prefixing) is skipped — it flags
-# wp.org submission requirements that don't apply here. Security,
-# performance, and general checks still apply to any WordPress plugin.
-#
+# The official WordPress.org Plugin Check (security, performance, general),
+# run by the shared Open WP Club workflow.
 # It takes about two minutes, mostly to start wp-env, and largely repeats
-# PHPCS, so it runs for pull requests, before every release (called by
-# Build & Release) and on demand rather than on every push to main.
+# PHPCS, so it runs for pull requests, before every release (called by the
+# release package workflow) and on demand rather than on every push.
 on:
   workflow_call:
   pull_request:
@@ -26,37 +17,9 @@ on:
       - 'LICENSE'
   workflow_dispatch:
 
-concurrency:
-  group: plugin-check-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   plugin-check:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.3'
-          tools: composer:v2
-
-      # The action activates the plugin as-is from the checkout — without this,
-      # wc-multi-store-sync.php's own classes never load (its autoloader is
-      # Composer's classmap, gated on vendor/autoload.php existing) and
-      # activation fails with "Class ... not found". Mirrors the --no-dev
-      # install build-release.yml does for the real distributed ZIP.
-      - name: Install production dependencies
-        run: composer install --no-dev --optimize-autoloader --no-interaction
-
-      - name: Run WordPress Plugin Check
-        uses: wordpress/plugin-check-action@v1
-        with:
-          strict: true
-          exclude-directories: 'vendor,tests,node_modules,.github,build-src,coverage'
-          categories: |
-            security
-            performance
-            general
+    uses: Open-WP-Club/.github/.github/workflows/plugin-check.yml@main
+    with:
+      strict: true
+      exclude-directories: 'vendor,tests,node_modules,.github,build-src,coverage'
