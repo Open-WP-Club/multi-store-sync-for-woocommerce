@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   # A release is built only from a commit that passes every check.
@@ -141,3 +143,11 @@ jobs:
             "wc-multi-store-sync-$TAG.zip" \
             --title "$TAG" \
             --notes-file /tmp/release-notes.md
+
+      # Plugin Hub installs {repository}.zip and verifies its SHA-256 and
+      # build provenance attestation.
+      - name: Publish the package for Plugin Hub
+        uses: Open-WP-Club/.github/actions/publish-plugin-package@main
+        with:
+          zip: wc-multi-store-sync-${{ github.ref_name }}.zip
+          tag: ${{ github.ref_name }}
