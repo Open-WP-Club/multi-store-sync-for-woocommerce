@@ -1268,6 +1268,10 @@ class WC_Multi_Store_Queue_Manager {
             str_contains($message, 'Product not found on remote store')
             || str_contains($message, 'Product has no SKU')
             || str_contains($message, 'is already used by another product')
+            // A wrong product link or duplicate remote SKUs stay wrong until
+            // someone repairs them; retrying only fills the dead-letter queue.
+            || str_contains($message, 'Remote identity mismatch')
+            || str_contains($message, 'did not return one exact product match')
         );
 
         WC_Multi_Store_Queue_Table::mark_failed($item_id, $message, $no_retry);

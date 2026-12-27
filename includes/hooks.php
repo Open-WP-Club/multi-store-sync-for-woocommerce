@@ -55,6 +55,10 @@ class WC_Multi_Store_Hooks {
         add_action('woocommerce_update_product_variation', $this->on_variation_save(...), 10, 1);
         add_action('woocommerce_new_product_variation', $this->on_variation_save(...), 10, 1);
 
+        // A duplicated product is a new product: it must not inherit the
+        // original's remote product links.
+        add_action('woocommerce_product_duplicate_before_save', self::drop_copied_remote_links(...), 10, 1);
+
         // Capture old stock before change
         add_action('woocommerce_before_product_object_save', $this->capture_old_stock(...), 10, 1);
 
@@ -280,6 +284,21 @@ class WC_Multi_Store_Hooks {
             'variation_save',
             WC_Multi_Store_Queue_Manager::PRIORITY_NORMAL
         );
+    }
+
+    /**
+     * Remove the remote product links WooCommerce's "Duplicate" copies along
+     * with all other meta. Runs for the copy and each copied variation.
+     *
+     * @param WC_Product $duplicate The unsaved copy
+     */
+    public static function drop_copied_remote_links(WC_Product $duplicate): void {
+        foreach ($duplicate->get_meta_data() as $meta) {
+            $key = (string) ($meta->get_data()['key'] ?? '');
+            if (str_starts_with($key, '_mss_remote_id_')) {
+                $duplicate->delete_meta_data($key);
+            }
+        }
     }
 
     /**

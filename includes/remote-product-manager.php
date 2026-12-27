@@ -64,6 +64,41 @@ class WC_Multi_Store_Remote_Product_Manager {
     }
 
     /**
+     * The local product, other than $product_id, that owns an SKU.
+     *
+     * @param string $sku SKU to look up
+     * @param int $product_id Local product to leave out
+     * @return int Owning product ID, or 0 when the SKU is empty, unused or this product's own
+     */
+    public static function local_sku_owner(string $sku, int $product_id): int {
+        if ($sku === '' || !function_exists('wc_get_product_id_by_sku')) {
+            return 0;
+        }
+        $owner_id = (int) wc_get_product_id_by_sku($sku);
+        return ($owner_id > 0 && $owner_id !== $product_id) ? $owner_id : 0;
+    }
+
+    /**
+     * Forget a stored link that points at another local product's remote copy.
+     *
+     * @param WC_Product $product Local product holding the wrong link
+     * @param string $store_url Store URL
+     * @param int $stored_id Remote ID the link pointed at
+     * @param string $remote_sku SKU of that remote product
+     * @param int $owner_id Local product that owns $remote_sku
+     */
+    public static function unlink_borrowed(WC_Product $product, string $store_url, int $stored_id, string $remote_sku, int $owner_id): void {
+        self::clear_stored_remote_id($product->get_id(), $store_url);
+        if ($product->get_sku() !== '') {
+            WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $product->get_sku(), 'sku');
+        }
+        WC_Multi_Store_Logger::write(sprintf(
+            'Removed wrong remote product link for local product #%d (SKU %s) on %s: remote ID %d has SKU %s of local product #%d',
+            $product->get_id(), $product->get_sku(), $store_url, $stored_id, $remote_sku, $owner_id
+        ));
+    }
+
+    /**
      * Find product on remote store
      *
      * @param WC_Multi_Store_API_Client $api API client
@@ -108,6 +143,23 @@ class WC_Multi_Store_Remote_Product_Manager {
                         $exact = array_values(array_filter($matches, static fn($item) => is_array($item)
                             && ($item['sku'] ?? null) === $local_sku
                             && filter_var($item['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false));
+                        // The remote product carries the SKU of a different local
+                        // product, so it is that product's copy, never this one's:
+                        // SKUs are unique. The link was copied (WooCommerce's
+                        // "Duplicate" copies all meta) or saved wrongly. Drop it and
+                        // let this product be found as missing, leaving the remote
+                        // product untouched.
+                        $owner_id = $exact === [] ? self::local_sku_owner($remote_sku, $product->get_id()) : 0;
+                        if ($owner_id > 0) {
+                            if (!$persist) {
+                                return new \WP_Error('remote_link_borrowed', sprintf(
+                                    'Stored remote ID %d has SKU %s, which belongs to local product %d; local product %d (SKU %s) is not on the remote store yet.',
+                                    $stored_id, $remote_sku, $owner_id, $product->get_id(), $local_sku
+                                ), ['stored_id' => $stored_id, 'owner_id' => $owner_id, 'remote_sku' => $remote_sku]);
+                            }
+                            self::unlink_borrowed($product, $store_url, $stored_id, $remote_sku, $owner_id);
+                            return null;
+                        }
                         if (count($exact) !== 1) {
                             return new \WP_Error('remote_identity_mismatch', sprintf(
                                 'Remote identity mismatch for local product %d (SKU %s): stored remote ID %d has SKU %s; exact SKU matches: %d. Review the product link before syncing.',

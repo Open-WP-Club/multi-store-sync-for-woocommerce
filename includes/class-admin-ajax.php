@@ -54,6 +54,7 @@ class WC_Multi_Store_Admin_Ajax {
         add_action('wp_ajax_wc_mss_dlq_resolve_item',  WC_Multi_Store_Dead_Letter_Queue::ajax_resolve_item(...));
         add_action('wp_ajax_wc_mss_dlq_clear_all',     WC_Multi_Store_Dead_Letter_Queue::ajax_clear_all(...));
         add_action('wp_ajax_wc_mss_dlq_get_items',     WC_Multi_Store_Dead_Letter_Queue::ajax_get_items(...));
+        add_action('wp_ajax_wc_mss_audit_links',       $this->ajax_audit_links(...));
 
         // Queue per-item retry
         add_action('wp_ajax_wc_mss_queue_retry_item', $this->ajax_queue_retry_item(...));
@@ -681,6 +682,72 @@ class WC_Multi_Store_Admin_Ajax {
             ]);
             }
         );
+    }
+
+    /**
+     * Check (and with repair=1 fix) one batch of stored product links for a
+     * store: the admin counterpart of `wp mss audit-links`. The page calls it
+     * again with the returned cursor until done is true.
+     */
+    public function ajax_audit_links(): void {
+        check_ajax_referer('wc_mss_admin', 'nonce');
+        if (!self::verify_admin_request()) {
+            return;
+        }
+        $store_url = isset($_POST['store_url']) && is_string($_POST['store_url']) ? esc_url_raw(wp_unslash($_POST['store_url'])) : '';
+        $store = WC_Multi_Store_Settings::get_stores()[$store_url] ?? null;
+        if (!$store) {
+            wp_send_json_error(['message' => __('Choose a configured store.', 'multi-store-sync-for-woocommerce')]);
+        } else {
+            $after = isset($_POST['after']) && is_string($_POST['after']) ? absint(wp_unslash($_POST['after'])) : 0;
+            $repair = isset($_POST['repair']) && '1' === sanitize_text_field(wp_unslash($_POST['repair']));
+            $dead_letter_only = !isset($_POST['scope']) || 'all' !== sanitize_text_field(wp_unslash($_POST['scope']));
+            wp_send_json_success($this->link_audit_batch($store_url, $store, $after, $repair, $dead_letter_only));
+        }
+    }
+
+    /**
+     * Check one batch of product links for ajax_audit_links().
+     *
+     * @param string $store_url Configured store URL
+     * @param array $store Store configuration
+     * @param int $after Last product ID already checked
+     * @param bool $repair Save fixes
+     * @param bool $dead_letter_only Only products in the dead-letter queue
+     * @return array{after: int, done: bool, counts: array<string, int>, results: list<array{product_id: int, status: string, message: string}>}
+     */
+    private function link_audit_batch(string $store_url, array $store, int $after, bool $repair, bool $dead_letter_only): array {
+
+        $auditor = new WC_Multi_Store_Link_Auditor(WC_Multi_Store_API_Client::for_store($store_url, $store), $store_url);
+        $ids = WC_Multi_Store_Link_Auditor::next_product_ids($store_url, $after, WC_Multi_Store_Link_Auditor::BATCH_SIZE, $dead_letter_only);
+        $counts = ['checked' => 0, 'ok' => 0, 'fixed' => 0, 'review' => 0, 'requeued' => 0];
+        $results = [];
+        foreach ($ids as $id) {
+            $after = $id;
+            $result = $auditor->audit_product($id, $repair);
+            if ($result['status'] === 'unlinked') {
+                continue;
+            }
+            $counts['checked']++;
+            match ($result['status']) {
+                'ok' => $counts['ok']++,
+                'review' => $counts['review']++,
+                default => $counts['fixed']++,
+            };
+            if (in_array($result['status'], ['repaired', 'removed'], true)) {
+                $counts['requeued'] += $auditor->retry_dead_letters($id);
+            }
+            if ($result['status'] !== 'ok') {
+                $results[] = ['product_id' => $id, 'status' => $result['status'], 'message' => $result['message']];
+            }
+        }
+
+        return [
+            'after' => $after,
+            'done' => count($ids) < WC_Multi_Store_Link_Auditor::BATCH_SIZE,
+            'counts' => $counts,
+            'results' => $results,
+        ];
     }
 
     public function ajax_force_sync_by_sku(): void {

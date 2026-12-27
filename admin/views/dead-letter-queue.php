@@ -70,6 +70,35 @@ if (empty($items['results']) && $items['total'] > 0) {
         <?php endif; ?>
     </div>
 
+    <!-- Product link audit: the admin counterpart of `wp mss audit-links`. -->
+    <?php $wc_mss_link_stores = WC_Multi_Store_Settings::get_stores(); ?>
+    <?php if (!empty($wc_mss_link_stores)): ?>
+    <div class="card wc-mss-card" id="wc-mss-link-audit">
+        <h3><?php esc_html_e('Product Links', 'multi-store-sync-for-woocommerce'); ?></h3>
+        <p class="description"><?php esc_html_e('Checks which remote product each local product is linked to. A link is repaired when the SKU has exactly one exact match on the remote store, and removed when it points at the remote copy of another local product (for example after "Duplicate"); the next full sync then creates the product. Remote products are not changed. Fixed products leave the dead letter queue and are synced again.', 'multi-store-sync-for-woocommerce'); ?></p>
+        <p>
+            <label for="wc-mss-link-audit-store"><?php esc_html_e('Store', 'multi-store-sync-for-woocommerce'); ?></label>
+            <select id="wc-mss-link-audit-store">
+                <?php foreach (array_keys($wc_mss_link_stores) as $wc_mss_store_url): ?>
+                <option value="<?php echo esc_attr($wc_mss_store_url); ?>"><?php echo esc_html(wp_parse_url($wc_mss_store_url, PHP_URL_HOST) ?: $wc_mss_store_url); ?></option>
+                <?php endforeach; ?>
+            </select>
+            <label for="wc-mss-link-audit-scope"><?php esc_html_e('Products', 'multi-store-sync-for-woocommerce'); ?></label>
+            <select id="wc-mss-link-audit-scope">
+                <option value="dead_letter"><?php esc_html_e('In the dead letter queue', 'multi-store-sync-for-woocommerce'); ?></option>
+                <option value="all"><?php esc_html_e('All linked products (slow: one or two API calls each)', 'multi-store-sync-for-woocommerce'); ?></option>
+            </select>
+        </p>
+        <p>
+            <button type="button" class="button" id="wc-mss-link-audit-check" data-repair="0"><?php esc_html_e('Check links', 'multi-store-sync-for-woocommerce'); ?></button>
+            <button type="button" class="button button-primary" id="wc-mss-link-audit-repair" data-repair="1" data-confirm="<?php echo esc_attr__('Repair and remove the wrong product links for this store, and sync the fixed products again?', 'multi-store-sync-for-woocommerce'); ?>"><?php esc_html_e('Repair links', 'multi-store-sync-for-woocommerce'); ?></button>
+            <span class="spinner"></span>
+        </p>
+        <p id="wc-mss-link-audit-summary" aria-live="polite"></p>
+        <ul id="wc-mss-link-audit-results" class="wc-mss-link-audit-results"></ul>
+    </div>
+    <?php endif; ?>
+
     <!-- Items Table -->
     <?php if (!empty($items['results'])): ?>
             <form method="post">

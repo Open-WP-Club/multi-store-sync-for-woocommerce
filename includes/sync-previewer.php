@@ -92,6 +92,11 @@ class WC_Multi_Store_Sync_Previewer {
         $remote_product = (new WC_Multi_Store_Remote_Product_Manager())->find_remote_product(
             $api, $product, $settings['match_products_by'] ?? 'sku', $store_url, fresh: true, persist: false
         );
+        // A link to another product's remote copy is dropped by the real sync,
+        // which then creates this product: preview it the same way.
+        if (is_wp_error($remote_product) && $remote_product->get_error_code() === 'remote_link_borrowed') {
+            $remote_product = null;
+        }
         if (is_wp_error($remote_product)) {
             return [
                 'success' => false,

@@ -31,7 +31,15 @@ if (!defined('ABSPATH')) {
 class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
 
     /**
-     * Audit stored remote-product links and optionally repair exact SKU matches.
+     * Audit stored remote-product links and optionally repair them.
+     *
+     * A link is repaired when the product's SKU has exactly one exact match on
+     * the remote store, and removed when it points at the remote copy of a
+     * different local product (the remote SKU belongs to that product, as after
+     * WooCommerce's "Duplicate"). A removed link lets the next full sync create
+     * the product; the remote product it pointed at is not touched. With
+     * --repair, the store's dead-letter entries of each fixed product are
+     * queued again.
      *
      * ## OPTIONS
      *
@@ -39,15 +47,18 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
      * : Configured remote store URL.
      *
      * [--repair]
-     * : Save unambiguous exact-SKU corrections. Without this flag the command is read-only.
+     * : Save the fixes. Without this flag the command is read-only.
      *
      * [--product=<id>]
      * : Inspect one local product instead of all products with a stored link.
      *
+     * [--dead-letter-only]
+     * : Inspect only products with open dead-letter entries for the store.
+     *
      * ## EXAMPLES
      *
      *     wp mss audit-links --store=https://shop.example.com
-     *     wp mss audit-links --store=https://shop.example.com --repair
+     *     wp mss audit-links --store=https://shop.example.com --dead-letter-only --repair
      *
      * @subcommand audit-links
      */
@@ -61,63 +72,38 @@ class WC_Multi_Store_CLI_Commands extends WP_CLI_Command {
             WP_CLI::error('The --product value must be a positive product ID.');
         }
         $repair = isset($assoc_args['repair']);
-        $client = WC_Multi_Store_API_Client::for_store($store_url, $store);
-        $manager = new WC_Multi_Store_Remote_Product_Manager();
-        $meta_key = '_mss_remote_id_' . md5($store_url);
-        $page = 1;
-        $checked = $changed = $errors = 0;
+        $auditor = new WC_Multi_Store_Link_Auditor(WC_Multi_Store_API_Client::for_store($store_url, $store), $store_url);
+        $counts = ['checked' => 0, 'fixed' => 0, 'review' => 0, 'requeued' => 0];
+        $after = 0;
         do {
-            $query = new WP_Query([
-                'post_type' => 'product',
-                'post_status' => 'any',
-                'fields' => 'ids',
-                'posts_per_page' => 100,
-                'paged' => $page++,
-                // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Operator-invoked audit must find products linked to this store; results are paginated.
-                'meta_key' => $meta_key,
-                'p' => isset($assoc_args['product']) ? absint($assoc_args['product']) : 0,
-                'orderby' => 'ID',
-                'order' => 'ASC',
-            ]);
-            foreach ($query->posts as $id) {
-                $product = wc_get_product($id);
-                $old_id = WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $id, $store_url);
-                if (!$product || !$old_id) {
+            $ids = isset($assoc_args['product'])
+                ? ($after === 0 ? [absint($assoc_args['product'])] : [])
+                : WC_Multi_Store_Link_Auditor::next_product_ids($store_url, $after, 100, isset($assoc_args['dead-letter-only']));
+            foreach ($ids as $id) {
+                $after = $id;
+                $result = $auditor->audit_product($id, $repair);
+                if ($result['status'] === 'unlinked') {
                     continue;
                 }
-                $checked++;
-                if ($product->get_sku() === '') {
-                    $errors++;
-                    WP_CLI::warning(sprintf('Product #%d: empty SKU; review manually.', $id));
+                $counts['checked']++;
+                if ($result['status'] === 'review') {
+                    $counts['review']++;
+                    WP_CLI::warning($result['message']);
                     continue;
                 }
-                // No metadata or cache mutations during inspection.
-                $remote = $manager->find_remote_product($client, $product, 'sku', $store_url, true, false);
-                if (is_wp_error($remote) || !$remote) {
-                    $errors++;
-                    WP_CLI::warning(sprintf('Product #%d (%s): %s', $id, $product->get_sku(), is_wp_error($remote) ? $remote->get_error_message() : 'No exact remote SKU match.'));
+                if ($result['status'] === 'ok') {
                     continue;
                 }
-                $new_id = (int) $remote['id'];
-                if ($new_id === $old_id) {
-                    continue;
+                $counts['fixed']++;
+                if (in_array($result['status'], ['repaired', 'removed'], true)) {
+                    $counts['requeued'] += $auditor->retry_dead_letters($id);
                 }
-                if ($repair && WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $id, $store_url) === $old_id) {
-                    WC_Multi_Store_Remote_Product_Manager::save_remote_product_id((int) $id, $store_url, $new_id);
-                    if (WC_Multi_Store_Remote_Product_Manager::get_stored_remote_id((int) $id, $store_url) !== $new_id) {
-                        $errors++;
-                        WP_CLI::warning(sprintf('Product #%d: failed to save repaired link.', $id));
-                        continue;
-                    }
-                    WC_Multi_Store_Cache_Manager::delete_remote_product($store_url, $product->get_sku(), 'sku');
-                    $changed++;
-                    WP_CLI::log(sprintf('Repaired product #%d (%s): %d -> %d', $id, $product->get_sku(), $old_id, $new_id));
-                } else {
-                    WP_CLI::log(sprintf('Product #%d (%s): stored %d, exact SKU match %d%s', $id, $product->get_sku(), $old_id, $new_id, $repair ? ' (link changed concurrently; skipped)' : ''));
-                }
+                WP_CLI::log($result['message']);
             }
-        } while (count($query->posts) === 100 && empty($assoc_args['product']));
-        WP_CLI::log(sprintf('Checked %d products; repaired %d links; %d need review. %s', $checked, $changed, $errors, $repair ? '' : 'Read-only: use --repair to save exact SKU matches.'));
+        } while (count($ids) === 100);
+        WP_CLI::log($repair
+            ? sprintf('Checked %d products; fixed %d links; %d need review; %d dead-letter item(s) queued again.', $counts['checked'], $counts['fixed'], $counts['review'], $counts['requeued'])
+            : sprintf('Checked %d products; %d links to fix; %d need review. Read-only: use --repair to save the fixes.', $counts['checked'], $counts['fixed'], $counts['review']));
     }
 
     /**

@@ -929,7 +929,19 @@ Navigate to **Multi-Store Sync > Settings > Queue** (DLQ section).
 ### When items end up in the DLQ
 
 - Exceeded max retry attempts (default: 3)
-- Permanent errors (product not found on remote, auth failure)
+- Permanent errors (product not found on remote, auth failure, a product linked to the wrong remote product)
+
+### Product Links
+
+Each local product remembers which remote product it is on every store. When that link points at a remote product with another SKU, the sync stops with "Remote identity mismatch" rather than overwrite the wrong product. The usual cause is WooCommerce's **Duplicate**: before this version the copy kept the original's links. Duplicates no longer copy them.
+
+The **Product Links** box on the Dead Letter Queue screen checks and fixes these links, like `wp mss audit-links`:
+
+- **Check links** only reports.
+- **Repair links** saves the fixes. A link is moved when the SKU has exactly one exact match on the remote store. A link is removed when the remote product carries the SKU of a different local product (it is that product's copy); the product is then created on the remote store by its next full sync. Remote products are never changed. Fixed products leave the dead letter queue and are queued again.
+- Choose **In the dead letter queue** to check only failed products (fast), or **All linked products** to check the whole catalog (one or two API calls per product).
+
+Links that point at another product's copy are also removed automatically during a sync. Mismatches that remain (no exact SKU match, and no local product owns the remote SKU, as after an SKU rename) need a person: fix the SKU on one side, then retry.
 
 ---
 
@@ -1120,7 +1132,7 @@ wp mss stores test --store=https://store.com
 wp mss stores reset --store=https://store.com   # close the circuit breaker
 
 # Check and repair stored links to remote products (read-only without --repair)
-wp mss audit-links --store=https://store.com [--repair] [--product=123]
+wp mss audit-links --store=https://store.com [--repair] [--product=123] [--dead-letter-only]
 
 # Run stock verification now
 wp mss verify [--store=https://store.com] [--limit=100]

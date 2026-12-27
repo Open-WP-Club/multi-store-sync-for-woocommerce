@@ -164,12 +164,59 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
 
     public function test_mismatched_stored_link_without_exact_sku_is_blocked(): void
     {
+        Functions\when('wc_get_product_id_by_sku')->justReturn(0);
         $this->meta[100][$this->metaKey()] = '999';
         $api = $this->api();
         $api->shouldReceive('get_product')->once()->andReturn(['id' => 999, 'sku' => 'OTHER']);
         $api->shouldReceive('get_products')->once()->andReturn([]);
         $result = $this->manager->find_remote_product($api, $this->product('NEW-SKU'), 'sku', self::STORE);
         $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('remote_identity_mismatch', $result->get_error_code());
+        $this->assertSame('999', $this->meta[100][$this->metaKey()]);
+    }
+
+    public function test_link_to_another_local_products_remote_copy_is_removed(): void
+    {
+        // Product 100 was duplicated from product 55, whose SKU the remote product has.
+        Functions\when('wc_get_product_id_by_sku')->alias(fn($sku) => $sku === 'OTHER' ? 55 : 0);
+        $this->meta[100][$this->metaKey()] = '999';
+        $api = $this->api();
+        $api->shouldReceive('get_product')->with(999)->once()->andReturn(['id' => 999, 'sku' => 'OTHER']);
+        $api->shouldReceive('get_products')->with('NEW-SKU', 'sku')->once()->andReturn([]);
+        $api->shouldNotReceive('update_product');
+
+        $result = $this->manager->find_remote_product($api, $this->product('NEW-SKU'), 'sku', self::STORE);
+
+        $this->assertNull($result, 'The product is missing remotely, so a full sync creates it.');
+        $this->assertArrayNotHasKey($this->metaKey(), $this->meta[100] ?? []);
+    }
+
+    public function test_inspection_reports_a_borrowed_link_without_removing_it(): void
+    {
+        Functions\when('wc_get_product_id_by_sku')->alias(fn($sku) => $sku === 'OTHER' ? 55 : 0);
+        $this->meta[100][$this->metaKey()] = '999';
+        $api = $this->api();
+        $api->shouldReceive('get_product')->once()->andReturn(['id' => 999, 'sku' => 'OTHER']);
+        $api->shouldReceive('get_products')->once()->andReturn([]);
+
+        $result = $this->manager->find_remote_product($api, $this->product('NEW-SKU'), 'sku', self::STORE, true, false);
+
+        $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('remote_link_borrowed', $result->get_error_code());
+        $this->assertSame(['stored_id' => 999, 'owner_id' => 55, 'remote_sku' => 'OTHER'], $result->get_error_data());
+        $this->assertSame('999', $this->meta[100][$this->metaKey()]);
+    }
+
+    public function test_remote_sku_owned_by_the_product_itself_is_not_a_borrowed_link(): void
+    {
+        Functions\when('wc_get_product_id_by_sku')->justReturn(100);
+        $this->meta[100][$this->metaKey()] = '999';
+        $api = $this->api();
+        $api->shouldReceive('get_product')->once()->andReturn(['id' => 999, 'sku' => 'OTHER']);
+        $api->shouldReceive('get_products')->once()->andReturn([]);
+
+        $result = $this->manager->find_remote_product($api, $this->product('NEW-SKU'), 'sku', self::STORE);
+
         $this->assertSame('remote_identity_mismatch', $result->get_error_code());
         $this->assertSame('999', $this->meta[100][$this->metaKey()]);
     }

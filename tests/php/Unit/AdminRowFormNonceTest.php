@@ -21,6 +21,7 @@ class AdminRowFormNonceTest extends WC_Multi_Store_TestCase
         require_once WC_MSS_PLUGIN_DIR . 'includes/admin-list-table.php';
 
         // Escaping and formatting stubs shared by every admin view.
+        Functions\when('wp_parse_url')->alias(static fn($url, $component = -1) => parse_url($url, $component));
         Functions\when('esc_html')->alias(static fn($t) => htmlspecialchars((string) $t, ENT_QUOTES, 'UTF-8'));
         Functions\when('esc_html_e')->alias(static function ($t, $d = 'default'): void {
             echo htmlspecialchars((string) $t, ENT_QUOTES, 'UTF-8'); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Test stub.

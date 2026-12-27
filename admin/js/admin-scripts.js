@@ -830,6 +830,74 @@
         }
 
         /**
+         * Product link audit (Dead Letter Queue screen): runs `wp mss audit-links`
+         * batch by batch until the server reports done.
+         */
+        var linkAudit = document.getElementById('wc-mss-link-audit');
+        if (linkAudit) {
+            var linkButtons = linkAudit.querySelectorAll('button[data-repair]');
+            var linkSpinner = linkAudit.querySelector('.spinner');
+            var linkSummary = document.getElementById('wc-mss-link-audit-summary');
+            var linkResults = document.getElementById('wc-mss-link-audit-results');
+            var setLinkBusy = function(busy) {
+                linkButtons.forEach(function(b) { b.disabled = busy; });
+                if (linkSpinner) linkSpinner.classList.toggle('is-active', busy);
+            };
+            linkButtons.forEach(function(button) {
+                button.addEventListener('click', function() {
+                    var repair = button.dataset.repair === '1';
+                    if (repair && !confirm(button.dataset.confirm)) return;
+                    var totals = { checked: 0, ok: 0, fixed: 0, review: 0, requeued: 0 };
+                    var request = {
+                        store_url: document.getElementById('wc-mss-link-audit-store').value,
+                        scope: document.getElementById('wc-mss-link-audit-scope').value,
+                        repair: repair ? '1' : '0',
+                        after: '0'
+                    };
+                    linkResults.textContent = '';
+                    linkSummary.textContent = '';
+                    setLinkBusy(true);
+                    var describe = function(done) {
+                        var text = repair
+                            /* translators: 1: products checked, 2: links fixed, 3: links needing review, 4: dead-letter items queued again. */
+                            ? sprintf(__('Checked %1$d, fixed %2$d, need review %3$d, queued again %4$d', 'multi-store-sync-for-woocommerce'), totals.checked, totals.fixed, totals.review, totals.requeued)
+                            /* translators: 1: products checked, 2: correct links, 3: links to fix, 4: links needing review. */
+                            : sprintf(__('Checked %1$d, correct %2$d, to fix %3$d, need review %4$d', 'multi-store-sync-for-woocommerce'), totals.checked, totals.ok, totals.fixed, totals.review);
+                        linkSummary.textContent = text + (done ? '.' : '…');
+                    };
+                    var step = function() {
+                        var data = Object.assign({ action: 'wc_mss_audit_links', nonce: wcMssAdmin.nonce }, request);
+                        wcMssAdminUI.response(new URLSearchParams(data).toString())
+                        .then(function(result) {
+                            if (!result.success) throw new Error(wcMssAdminUI.message(result.data));
+                            var d = result.data;
+                            Object.keys(totals).forEach(function(k) { totals[k] += d.counts[k] || 0; });
+                            d.results.forEach(function(r) {
+                                var li = document.createElement('li');
+                                li.className = 'wc-mss-link-' + r.status;
+                                li.textContent = r.message;
+                                linkResults.appendChild(li);
+                            });
+                            request.after = String(d.after);
+                            describe(d.done);
+                            if (d.done) {
+                                setLinkBusy(false);
+                                if (repair && totals.fixed > 0) wcMssNotice(null, linkSummary.textContent, 'success');
+                            } else {
+                                step();
+                            }
+                        })
+                        .catch(function(err) {
+                            setLinkBusy(false);
+                            wcMssNotice(null, err.message, 'error');
+                        });
+                    };
+                    step();
+                });
+            });
+        }
+
+        /**
          * Config Export / Import
          */
         var configExportBtn = document.getElementById('wc-mss-export-btn');

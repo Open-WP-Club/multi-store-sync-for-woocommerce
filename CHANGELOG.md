@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.3.0
+
+- Fix "Remote identity mismatch" for duplicated products. WooCommerce's **Duplicate** copied the original's link to its remote product, so a copy with a new SKU pointed at the original's remote copy and every sync of it failed. Duplicates no longer copy the links, and a sync removes such a link by itself when the remote product carries the SKU of a different local product; the product is then created on the remote store. The remote product is not changed.
+- Add **Product Links** on the Dead Letter Queue screen: check, or repair, the stored remote-product links of a store, for the products in the dead letter queue or for all linked products. Fixed products leave the dead letter queue and are synced again. `wp mss audit-links` does the same and gains `--dead-letter-only`.
+- Stop retrying a sync blocked by a wrong product link or duplicate remote SKUs. It goes to the dead letter queue on the first attempt.
+
 ## 6.2.0
 
 - Sync upsells, cross-sells and the products of a grouped product. They are found on each remote store by SKU; a linked product without an SKU, or not on the remote store yet, is left out until the next full sync. If the remote store cannot be asked, its links are left as they are.
