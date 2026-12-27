@@ -54,8 +54,8 @@ stage cli-setup
 expect target.test mss stores list --format=json
 expect 'successful' mss stores test --store="$store"
 expect 'Dry run complete' mss sync --all --dry-run
-expect '0 links' mss audit-links --store="$store"
-expect 'repaired 1 links' mss audit-links --store="$store" --repair
+expect '1 links to fix' mss audit-links --store="$store"
+expect 'fixed 1 links' mss audit-links --store="$store" --repair
 stage cli-link-repaired
 expect 'Queued 1 item(s) for 1 product(s)' mss sync --category=mssw-cli-parent --no-children
 stage cli-queued parent-only
