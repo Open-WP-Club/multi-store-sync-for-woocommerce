@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.3.1
+
+- Sync products that refer to an image deleted from the media library, or to an ID that is not an image. The missing image is left out, as it is not shown on the main site either, and the log says which product refers to it. Before, every full sync of such a product failed with "Image attachment … has no usable URL". An image that exists but has no URL (for example, an offloaded file that cannot be reached) still stops the sync, so a storage problem never removes images from remote stores.
+
 ## 6.3.0
 
 - Fix "Remote identity mismatch" for duplicated products. WooCommerce's **Duplicate** copied the original's link to its remote product, so a copy with a new SKU pointed at the original's remote copy and every sync of it failed. Duplicates no longer copy the links, and a sync removes such a link by itself when the remote product carries the SKU of a different local product; the product is then created on the remote store. The remote product is not changed.

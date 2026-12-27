@@ -410,10 +410,9 @@ class WC_Multi_Store_Product_Extractor {
         $images = [];
         $ids = array_filter(array_merge([$product->get_image_id()], $product->get_gallery_image_ids()));
         foreach ($ids as $id) {
-            $url = wp_get_attachment_url($id);
-            if (!$url) {
-                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
-                throw new \RuntimeException(sprintf('Image attachment %d has no usable URL', $id));
+            $url = $this->attachment_url((int) $id, $product, 'Image');
+            if ($url === null) {
+                continue;
             }
             $images[] = [
                 'src' => $url,
@@ -423,6 +422,38 @@ class WC_Multi_Store_Product_Extractor {
             ];
         }
         return $images;
+    }
+
+    /**
+     * URL of an image the product refers to.
+     *
+     * A reference to an attachment that no longer exists (deleted from the
+     * media library, or an ID that is not an attachment at all) is skipped:
+     * the product shows no such image locally either, so the remote copy
+     * should not have it. An attachment that exists but yields no URL is a
+     * storage problem, possibly temporary, and stops the sync instead of
+     * removing the image from remote stores.
+     *
+     * @param int $id Attachment ID
+     * @param WC_Product $product Product or variation referring to it
+     * @param string $label Image kind for messages
+     * @return string|null URL, or null for a missing attachment
+     * @throws \RuntimeException When an existing attachment has no URL
+     */
+    private function attachment_url(int $id, WC_Product $product, string $label): ?string {
+        $url = wp_get_attachment_url($id);
+        if ($url) {
+            return $url;
+        }
+        if (get_post_type($id) !== 'attachment') {
+            WC_Multi_Store_Logger::write(sprintf(
+                'Product #%d refers to missing %s %d; skipped. Remove it from the product to stop this warning.',
+                $product->get_id(), strtolower($label), $id
+            ), 'warning');
+            return null;
+        }
+        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
+        throw new \RuntimeException(sprintf('%s attachment %d has no usable URL', $label, $id));
     }
 
     /**
@@ -884,12 +915,8 @@ class WC_Multi_Store_Product_Extractor {
         // Image. Without one, an empty image removes the remote variation's
         // image: the REST API clears it when it gets neither an id nor a src.
         $image_id = (int) $variation->get_image_id();
-        if ($image_id) {
-            $image_url = wp_get_attachment_url($image_id);
-            if (!$image_url) {
-                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Sync handler catches this and the admin view escapes the stored message.
-                throw new \RuntimeException(sprintf('Variation image attachment %d has no usable URL', $image_id));
-            }
+        $image_url = $image_id ? $this->attachment_url($image_id, $variation, 'Variation image') : null;
+        if ($image_url !== null) {
             $data['image'] = [
                 'src' => $image_url,
                 'alt' => (string) get_post_meta($image_id, '_wp_attachment_image_alt', true),

@@ -163,8 +163,9 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
         $product->shouldReceive('get_image_id')->andReturn(1);
         $product->shouldReceive('get_gallery_image_ids')->andReturn([2, 3]);
 
-        // All URLs return false (deleted attachments)
+        // The attachments exist but storage yields no URL
         Functions\when('wp_get_attachment_url')->justReturn(false);
+        Functions\when('get_post_type')->justReturn('attachment');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Image attachment 1 has no usable URL');
@@ -200,10 +201,42 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
 
         Functions\when('get_the_title')->justReturn('');
         Functions\when('get_post_meta')->justReturn('');
+        Functions\when('get_post_type')->justReturn('attachment');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Image attachment 2 has no usable URL');
         $this->extractor->format_images($product);
+    }
+
+    public function test_format_images_skips_a_deleted_attachment_and_keeps_the_rest(): void
+    {
+        $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
+        $product->shouldReceive('get_id')->andReturn(211018);
+        $product->shouldReceive('get_image_id')->andReturn(1);
+        $product->shouldReceive('get_gallery_image_ids')->andReturn([2, 3]);
+
+        Functions\when('wp_get_attachment_url')->alias(fn($id) => $id === 2 ? false : "https://example.com/image-$id.jpg");
+        // 2 was deleted from the media library: no post at all.
+        Functions\when('get_post_type')->alias(fn($id) => $id === 2 ? false : 'attachment');
+        Functions\when('get_the_title')->justReturn('');
+
+        $result = $this->extractor->format_images($product);
+
+        $this->assertSame(['https://example.com/image-1.jpg', 'https://example.com/image-3.jpg'], array_column($result, 'src'));
+        $this->assertSame([0, 1], array_column($result, 'position'));
+    }
+
+    public function test_format_images_skips_an_id_that_is_not_an_attachment(): void
+    {
+        $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
+        $product->shouldReceive('get_id')->andReturn(211018);
+        $product->shouldReceive('get_image_id')->andReturn(211020);
+        $product->shouldReceive('get_gallery_image_ids')->andReturn([]);
+        Functions\when('get_post_type')->justReturn('product_variation');
+
+        $this->assertSame([], $this->extractor->format_images($product));
     }
 
     // ── get_stock_data edge cases ────────────────────────────────
