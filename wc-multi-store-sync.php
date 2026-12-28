@@ -11,7 +11,7 @@
  * License URI: https://www.gnu.org/licenses/gpl-3.0.html
  * Text Domain: multi-store-sync-for-woocommerce
  * Domain Path: /languages
- * Requires at least: 5.8
+ * Requires at least: 6.8
  * Tested up to: 7.1.4
  * Requires PHP: 8.3
  * Requires Plugins: woocommerce
