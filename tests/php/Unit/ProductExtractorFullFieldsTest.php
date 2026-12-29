@@ -316,12 +316,27 @@ class ProductExtractorFullFieldsTest extends WC_Multi_Store_TestCase
         $this->assertSame([], $data['image']);
     }
 
+    public function test_variation_image_without_a_file_is_synced_without_it(): void
+    {
+        $variation = $this->variation();
+        $variation->shouldReceive('get_image_id')->andReturn(77);
+        $variation->shouldReceive('get_id')->andReturn(70);
+        Functions\when('wp_get_attachment_url')->justReturn(false);
+        Functions\when('get_post_type')->justReturn('attachment');
+        Functions\when('get_post_meta')->justReturn('');
+
+        $data = $this->extractor->build_variation_data($variation);
+
+        $this->assertSame([], $data['image']);
+    }
+
     public function test_variation_image_without_url_stops_the_sync(): void
     {
         $variation = $this->variation();
         $variation->shouldReceive('get_image_id')->andReturn(77);
         Functions\when('wp_get_attachment_url')->justReturn(false);
         Functions\when('get_post_type')->justReturn('attachment');
+        Functions\when('get_post_meta')->alias(fn($id, $key = '') => $key === '_wp_attached_file' ? '2026/12/img.jpg' : '');
 
         $this->expectExceptionMessage('Variation image attachment 77 has no usable URL');
         $this->extractor->build_variation_data($variation);

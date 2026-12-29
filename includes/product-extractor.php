@@ -430,7 +430,9 @@ class WC_Multi_Store_Product_Extractor {
      * A reference to an attachment that no longer exists (deleted from the
      * media library, or an ID that is not an attachment at all) is skipped:
      * the product shows no such image locally either, so the remote copy
-     * should not have it. An attachment that exists but yields no URL is a
+     * should not have it. The same goes for an attachment that has no file
+     * at all (no _wp_attached_file, as an import whose download failed
+     * leaves behind). An attachment that has a file but yields no URL is a
      * storage problem, possibly temporary, and stops the sync instead of
      * removing the image from remote stores.
      *
@@ -448,6 +450,13 @@ class WC_Multi_Store_Product_Extractor {
         if (get_post_type($id) !== 'attachment') {
             WC_Multi_Store_Logger::write(sprintf(
                 'Product #%d refers to missing %s %d; skipped. Remove it from the product to stop this warning.',
+                $product->get_id(), strtolower($label), $id
+            ), 'warning');
+            return null;
+        }
+        if ((string) get_post_meta($id, '_wp_attached_file', true) === '') {
+            WC_Multi_Store_Logger::write(sprintf(
+                'Product #%d refers to %s %d, which has no file in the media library; skipped. Upload the image again or remove it from the product to stop this warning.',
                 $product->get_id(), strtolower($label), $id
             ), 'warning');
             return null;

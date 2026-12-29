@@ -766,16 +766,57 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString('SKU "SKU-1" is already used by another product on the remote store, so the product could not be saved', $result['message']);
     }
 
-    public function test_invalid_gtin_format_keeps_the_remote_message(): void
+    private function remoteError(string $code, string $message, array $data = []): \WP_Error
+    {
+        return new \WP_Error('client_error', $message, ['status' => 400, 'data' => ['code' => $code, 'message' => $message, 'data' => ['status' => 400] + $data]]);
+    }
+
+    public function test_invalid_gtin_format_is_explained_and_not_retried(): void
     {
         $api = $this->api();
-        $api->shouldReceive('update_product')->once()->andReturn(
-            new \WP_Error('client_error', 'Невалиден GTIN.', ['status' => 400, 'data' => ['code' => 'product_invalid_global_unique_id_format']])
-        );
+        $api->shouldReceive('update_product')->once()->andReturn($this->remoteError('product_invalid_global_unique_id_format', 'Невалиден GTIN.'));
 
         $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['global_unique_id' => '12X3'], 'full_product');
 
-        $this->assertSame('Невалиден GTIN.', $result['message']);
+        $this->assertSame('GTIN "12X3" is not accepted as a GTIN, UPC, EAN or ISBN by the remote store, so remote product #555 could not be saved. Correct it on this site; the remote store said: Невалиден GTIN.', $result['message']);
+        $this->assertTrue(WC_Multi_Store_Remote_Error_Explainer::is_permanent($result['message']));
+    }
+
+    public function test_refused_downloadable_file_names_the_folder_to_approve(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('create_product')->once()->andReturn($this->remoteError('product_invalid_download', 'Файлът не е в одобрена директория.'));
+
+        $result = $this->manager->create_or_update($api, $this->product(), null, ['downloads' => [
+            ['name' => 'A', 'file' => 'https://main.example/wp-content/uploads/woocommerce_uploads/a.pdf'],
+            ['name' => 'B', 'file' => 'https://main.example/wp-content/uploads/woocommerce_uploads/b.pdf'],
+        ]], 'full_product');
+
+        $this->assertSame('The remote store refused a downloadable file of the product: Файлът не е в одобрена директория. Add https://main.example/wp-content/uploads/woocommerce_uploads/ to WooCommerce > Settings > Products > Approved download directories on the remote store, or turn off downloadable file sync.', $result['message']);
+        $this->assertTrue(WC_Multi_Store_Remote_Error_Explainer::is_permanent($result['message']));
+    }
+
+    public function test_image_the_remote_store_could_not_download_is_explained_but_retried(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn($this->remoteError('woocommerce_product_image_upload_error', 'Грешка при вземане на изображение.'));
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['images' => [['src' => 'https://main.example/a.jpg']]], 'full_product');
+
+        $this->assertStringStartsWith('The remote store could not download an image from this site, so remote product #555 could not be saved.', $result['message']);
+        $this->assertStringEndsWith('The remote store said: Грешка при вземане на изображение.', $result['message']);
+        $this->assertFalse(WC_Multi_Store_Remote_Error_Explainer::is_permanent($result['message']), 'A download can fail for a moment');
+    }
+
+    public function test_image_that_is_not_an_image_on_the_remote_store_is_explained_but_retried(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn($this->remoteError('woocommerce_product_invalid_image_id', '#0 is an invalid image ID.'));
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['images' => [['src' => 'https://main.example/a.jpg']]], 'full_product');
+
+        $this->assertStringStartsWith('The remote store did not get an image it could use, so remote product #555 could not be saved.', $result['message']);
+        $this->assertFalse(WC_Multi_Store_Remote_Error_Explainer::is_permanent($result['message']));
     }
 
     public function test_other_client_errors_keep_their_own_message(): void

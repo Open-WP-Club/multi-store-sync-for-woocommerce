@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.3.3
+
+- Sync products whose image exists in the media library but has no file, as an import whose download failed leaves behind. The image is left out and the log names the product, instead of every full sync failing with "Image attachment … has no usable URL". An image that has a file but no URL still stops the sync.
+- Explain what to fix when the remote store refuses a product or variation, instead of showing its message alone:
+  - a GTIN it does not accept: the sync goes to the dead letter queue on the first attempt;
+  - a downloadable file outside its approved download directories: the message gives the folder to approve there, and the sync goes to the dead letter queue on the first attempt;
+  - an image it could not download, or got something other than an image: the message says to check firewall and hotlink protection. These are still retried, as they can be temporary.
+- Load a new plugin class even when the site's `vendor/` folder comes from an older version, as when the plugin is updated by copying its files without running Composer.
+
 ## 6.3.2
 
 - Explain a GTIN, UPC, EAN or ISBN that another product already uses on the remote store. WooCommerce there refused such a product with "Invalid or duplicated GTIN, UPC, EAN or ISBN" (in the remote site's language), and the sync was retried three times before going to the dead letter queue. The message now gives the GTIN and the remote product or variation that already has it, and the sync goes to the dead letter queue on the first attempt.

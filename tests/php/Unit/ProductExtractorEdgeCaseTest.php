@@ -166,6 +166,7 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
         // The attachments exist but storage yields no URL
         Functions\when('wp_get_attachment_url')->justReturn(false);
         Functions\when('get_post_type')->justReturn('attachment');
+        Functions\when('get_post_meta')->alias(fn($id, $key = '') => $key === '_wp_attached_file' ? '2026/12/img.jpg' : '');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Image attachment 1 has no usable URL');
@@ -200,12 +201,38 @@ class ProductExtractorEdgeCaseTest extends WC_Multi_Store_TestCase
         });
 
         Functions\when('get_the_title')->justReturn('');
-        Functions\when('get_post_meta')->justReturn('');
+        Functions\when('get_post_meta')->alias(fn($id, $key = '') => $key === '_wp_attached_file' ? '2026/12/img.jpg' : '');
         Functions\when('get_post_type')->justReturn('attachment');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Image attachment 2 has no usable URL');
         $this->extractor->format_images($product);
+    }
+
+    public function test_format_images_skips_an_attachment_without_a_file_and_keeps_the_rest(): void
+    {
+        $product = \Mockery::mock('WC_Product');
+        $this->allowFullProductFields($product);
+        $product->shouldReceive('get_id')->andReturn(207958);
+        $product->shouldReceive('get_image_id')->andReturn(207964);
+        $product->shouldReceive('get_gallery_image_ids')->andReturn([5]);
+
+        // An import whose download failed: the attachment exists, but with no file and no GUID.
+        Functions\when('wp_get_attachment_url')->alias(fn($id) => $id === 5 ? 'https://example.com/image-5.jpg' : false);
+        Functions\when('get_post_type')->justReturn('attachment');
+        Functions\when('get_post_meta')->alias(fn($id, $key = '') => $key === '_wp_attached_file' && $id === 5 ? '2026/12/image-5.jpg' : '');
+        Functions\when('get_the_title')->justReturn('');
+        $logged = [];
+        Functions\when('wc_get_logger')->justReturn(new class ($logged) {
+            public function __construct(private array &$messages) {}
+            public function log($level, $message, $context = []): void { $this->messages[] = $level . ': ' . $message; }
+        });
+
+        $result = $this->extractor->format_images($product);
+
+        $this->assertSame(['https://example.com/image-5.jpg'], array_column($result, 'src'));
+        $this->assertSame(0, $result[0]['position'], 'The remaining image moves up to the main image');
+        $this->assertCount(1, array_filter($logged, fn($m) => str_contains($m, 'Product #207958 refers to image 207964, which has no file in the media library')));
     }
 
     public function test_format_images_skips_a_deleted_attachment_and_keeps_the_rest(): void

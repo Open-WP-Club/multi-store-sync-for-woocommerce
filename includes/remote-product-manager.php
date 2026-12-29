@@ -299,12 +299,13 @@ class WC_Multi_Store_Remote_Product_Manager {
                     'message' => $this->handle_duplicate_sku($api, $product, (int) ($remote_product['id'] ?? 0)),
                 ];
             }
-            if (is_wp_error($result) && self::is_duplicate_gtin_error($result)) {
+            $explained = is_wp_error($result) ? self::explain_remote_error($api, $product, $product_data, $result, (int) ($remote_product['id'] ?? 0)) : null;
+            if ($explained !== null) {
                 return [
                     'success' => false,
                     'action' => $action,
                     'result' => $result,
-                    'message' => $this->handle_duplicate_gtin($api, $product, $product_data, $result, (int) ($remote_product['id'] ?? 0)),
+                    'message' => $explained,
                 ];
             }
         } else {
@@ -341,12 +342,13 @@ class WC_Multi_Store_Remote_Product_Manager {
                     'message' => $this->handle_duplicate_sku($api, $product, 0),
                 ];
             }
-            if (is_wp_error($result) && self::is_duplicate_gtin_error($result)) {
+            $explained = is_wp_error($result) ? self::explain_remote_error($api, $product, $product_data, $result, 0) : null;
+            if ($explained !== null) {
                 return [
                     'success' => false,
                     'action' => $action,
                     'result' => $result,
-                    'message' => $this->handle_duplicate_gtin($api, $product, $product_data, $result, 0),
+                    'message' => $explained,
                 ];
             }
         }
@@ -414,40 +416,31 @@ class WC_Multi_Store_Remote_Product_Manager {
     }
 
     /**
-     * WooCommerce 9.2+ rejects a GTIN, UPC, EAN or ISBN that another product or variation already
-     * uses (in a localised message, so detect it by code). The response names that product.
+     * Explain a validation error of the remote store (a duplicate or invalid GTIN, a refused
+     * downloadable file, an image it could not download), or null for any other error.
+     *
+     * @param array $product_data Data that was sent
+     * @param int $target_remote_id Remote product written to, 0 for a create
      */
-    private static function is_duplicate_gtin_error(\WP_Error $error): bool {
+    private static function explain_remote_error(WC_Multi_Store_API_Client $api, WC_Product $product, array $product_data, \WP_Error $error, int $target_remote_id): ?string {
         $data = $error->get_error_data();
-
-        return is_array($data) && is_array($data['data'] ?? null)
-            && ($data['data']['code'] ?? '') === 'product_invalid_global_unique_id';
-    }
-
-    /**
-     * Build an actionable message for a duplicate GTIN. Like the SKU message, it contains
-     * "is already used by another product", so the queue does not retry it: the same request
-     * cannot succeed until somebody fixes the products on the remote store.
-     */
-    private function handle_duplicate_gtin(WC_Multi_Store_API_Client $api, WC_Product $product, array $product_data, \WP_Error $error, int $target_remote_id): string {
-        $gtin = (string) ($product_data['global_unique_id'] ?? '');
-        $data = $error->get_error_data();
-        $owner_id = is_array($data) && is_array($data['data']['data'] ?? null) ? (int) ($data['data']['data']['resource_id'] ?? 0) : 0;
-        if ($owner_id === $target_remote_id) {
-            $owner_id = 0;
+        $remote = is_array($data) && is_array($data['data'] ?? null) ? $data['data'] : [];
+        $message = WC_Multi_Store_Remote_Error_Explainer::explain(
+            (string) ($remote['code'] ?? ''),
+            $remote['data'] ?? null,
+            $error->get_error_message(),
+            $product_data,
+            $target_remote_id > 0 ? sprintf('remote product #%d', $target_remote_id) : 'the product',
+            $target_remote_id
+        );
+        if ($message !== null) {
+            WC_Multi_Store_Logger::write(sprintf(
+                'Remote store %s refused local product #%d (SKU %s): %s',
+                $api->get_store_url(), $product->get_id(), $product->get_sku(), $message
+            ), 'warning');
         }
 
-        WC_Multi_Store_Logger::write(sprintf(
-            'Duplicate GTIN "%s" on %s: local product #%d (remote #%d) conflicts with remote product #%d',
-            $gtin, $api->get_store_url(), $product->get_id(), $target_remote_id, $owner_id
-        ), 'warning');
-
-        return sprintf(
-            '%s is already used by another product on the remote store%s, so %s could not be saved. Fix or remove the duplicate GTIN (UPC, EAN or ISBN) on the remote store.',
-            $gtin !== '' ? sprintf('GTIN "%s"', $gtin) : 'The GTIN',
-            $owner_id > 0 ? sprintf(' (remote product or variation #%d)', $owner_id) : '',
-            $target_remote_id > 0 ? sprintf('remote product #%d', $target_remote_id) : 'the product'
-        );
+        return $message;
     }
 
     /**

@@ -500,6 +500,27 @@ class VariationSynchronizerTest extends WC_Multi_Store_TestCase
         $this->assertStringStartsWith('The GTIN is already used by another product on the remote store, so a variation of remote product #100', $message);
     }
 
+    public function test_variation_image_the_remote_store_could_not_download_is_explained(): void
+    {
+        $message = $this->partialFailure(
+            ['update' => [['id' => 2, 'error' => ['code' => 'woocommerce_variation_image_upload_error', 'message' => 'Грешка.']]]],
+            ['update' => [['id' => 2, 'sku' => 'V-2']]]
+        );
+
+        $this->assertStringStartsWith('The remote store could not download an image from this site, so variation with SKU "V-2" of remote product #100 could not be saved.', $message);
+    }
+
+    public function test_refused_variation_download_is_not_retried(): void
+    {
+        $message = $this->partialFailure(
+            ['create' => [['id' => 0, 'error' => ['code' => 'product_invalid_download', 'message' => 'Отказан файл.']]]],
+            ['create' => [['sku' => 'V-3', 'downloads' => [['name' => 'A', 'file' => 'https://main.example/dl/a.zip']]]]]
+        );
+
+        $this->assertStringContainsString('refused a downloadable file of variation with SKU "V-3" of remote product #100: Отказан файл. Add https://main.example/dl/', $message);
+        $this->assertTrue(WC_Multi_Store_Remote_Error_Explainer::is_permanent($message));
+    }
+
     public function test_other_variation_errors_keep_the_raw_message(): void
     {
         $message = $this->partialFailure(

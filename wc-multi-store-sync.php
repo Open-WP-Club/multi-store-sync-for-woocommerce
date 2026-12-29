@@ -4,7 +4,7 @@
  * Plugin Name: WooCommerce Multi-Store Sync
  * Plugin URI: https://openwpclub.com/plugins/multi-store-sync-for-woocommerce/
  * Description: Professional multi-store product synchronization for WooCommerce - standalone implementation with advanced features
- * Version: 6.3.2
+ * Version: 6.3.3
  * Author: Gabriel Kanev - OpenWPClub
  * Author URI: https://gkanev.com
  * License: GPLv3 or later
@@ -27,7 +27,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('WC_MSS_VERSION', '6.3.2');
+define('WC_MSS_VERSION', '6.3.3');
 define('WC_MSS_PLUGIN_FILE', __FILE__);
 define('WC_MSS_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('WC_MSS_PLUGIN_URL', plugin_dir_url(__FILE__));
@@ -192,6 +192,19 @@ class WC_Multi_Store_Sync {
         if (file_exists($composer_autoload)) {
             require_once $composer_autoload;
         }
+
+        // A site updated by copying the files may keep a vendor/ folder whose
+        // classmap predates a new class. Find such a class by its name:
+        // WC_Multi_Store_Remote_Error_Explainer is in remote-error-explainer.php.
+        spl_autoload_register(static function (string $class): void {
+            if (!str_starts_with($class, 'WC_Multi_Store_')) {
+                return;
+            }
+            $file = WC_MSS_PLUGIN_DIR . 'includes/' . strtolower(str_replace('_', '-', substr($class, strlen('WC_Multi_Store_')))) . '.php';
+            if (is_readable($file)) {
+                require_once $file;
+            }
+        });
     }
 
     /**

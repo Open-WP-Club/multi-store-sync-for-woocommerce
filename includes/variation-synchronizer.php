@@ -367,50 +367,28 @@ class WC_Multi_Store_Variation_Synchronizer {
                         $error_msg
                     );
                     WC_Multi_Store_Logger::write($message, 'error');
-                    $duplicate = self::duplicate_value_message($error_code, $item['error']['data'] ?? null, $sent_item, $remote_parent_id);
+                    $explained = WC_Multi_Store_Remote_Error_Explainer::explain(
+                        (string) $error_code,
+                        $item['error']['data'] ?? null,
+                        (string) $error_msg,
+                        $sent_item,
+                        self::variation_subject($sent_item, $remote_parent_id),
+                        (int) ($sent_item['id'] ?? 0)
+                    );
                     // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Caught by the sync/queue handler, stored as text, escaped by the admin views.
-                    throw new \RuntimeException($duplicate ?? $message);
+                    throw new \RuntimeException($explained ?? $message);
                 }
             }
         }
     }
 
-    /**
-     * Actionable message for a variation whose SKU or GTIN another product already uses on the
-     * remote store, or null for any other error. Like the product messages it contains "is
-     * already used by another product", so the queue does not retry it: the same batch cannot
-     * succeed until somebody fixes the products on the remote store.
-     *
-     * @param mixed $data Error data of the batch item; WooCommerce puts the owner in resource_id
-     * @param array $sent_item Variation data that was sent
-     */
-    private static function duplicate_value_message(string $error_code, mixed $data, array $sent_item, int $remote_parent_id): ?string {
-        $fields = [
-            'product_invalid_global_unique_id' => ['GTIN', 'global_unique_id', ' GTIN (UPC, EAN or ISBN)'],
-            'product_invalid_sku' => ['SKU', 'sku', ''],
-            'woocommerce_rest_product_sku_unique' => ['SKU', 'sku', ''],
-        ];
-        if (!isset($fields[$error_code])) {
-            return null;
-        }
-        [$label, $key, $what] = $fields[$error_code];
-
+    /** How a failed variation is named in messages. */
+    private static function variation_subject(array $sent_item, int $remote_parent_id): string {
         $own_id = (int) ($sent_item['id'] ?? 0);
-        $owner_id = is_array($data) ? (int) ($data['resource_id'] ?? 0) : 0;
-        if ($owner_id === $own_id) {
-            $owner_id = 0;
-        }
-        $variation = ($sent_item['sku'] ?? '') !== ''
+        $variation = is_scalar($sent_item['sku'] ?? null) && (string) $sent_item['sku'] !== ''
             ? sprintf('variation with SKU "%s"', $sent_item['sku'])
             : ($own_id > 0 ? sprintf('variation #%d', $own_id) : 'a variation');
 
-        return sprintf(
-            '%s is already used by another product on the remote store%s, so %s of remote product #%d could not be saved. Fix or remove the duplicate%s on the remote store.',
-            (string) ($sent_item[$key] ?? '') !== '' ? sprintf('%s "%s"', $label, $sent_item[$key]) : 'The ' . $label,
-            $owner_id > 0 ? sprintf(' (remote product or variation #%d)', $owner_id) : '',
-            $variation,
-            $remote_parent_id,
-            $what
-        );
+        return sprintf('%s of remote product #%d', $variation, $remote_parent_id);
     }
 }

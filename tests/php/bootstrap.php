@@ -398,6 +398,7 @@ require_once $plugin_root . '/includes/archive-before-delete-trait.php';
 require_once $plugin_root . '/includes/webhook-log-type.php';
 require_once $plugin_root . '/includes/webhook-logger.php';
 require_once $plugin_root . '/includes/webhook-receiver.php';
+require_once $plugin_root . '/includes/remote-error-explainer.php';
 require_once $plugin_root . '/includes/remote-product-manager.php';
 require_once $plugin_root . '/includes/linked-products-resolver.php';
 require_once $plugin_root . '/includes/global-attribute-resolver.php';

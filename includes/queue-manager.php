@@ -1267,7 +1267,8 @@ class WC_Multi_Store_Queue_Manager {
         $no_retry = $classify && !$local_enqueue_error && (
             str_contains($message, 'Product not found on remote store')
             || str_contains($message, 'Product has no SKU')
-            || str_contains($message, 'is already used by another product')
+            // A duplicate or invalid GTIN or SKU, or a refused downloadable file
+            || WC_Multi_Store_Remote_Error_Explainer::is_permanent($message)
             // A wrong product link or duplicate remote SKUs stay wrong until
             // someone repairs them; retrying only fills the dead-letter queue.
             || str_contains($message, 'Remote identity mismatch')
