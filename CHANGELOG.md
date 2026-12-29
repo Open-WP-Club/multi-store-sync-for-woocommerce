@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.3.2
+
+- Explain a GTIN, UPC, EAN or ISBN that another product already uses on the remote store. WooCommerce there refused such a product with "Invalid or duplicated GTIN, UPC, EAN or ISBN" (in the remote site's language), and the sync was retried three times before going to the dead letter queue. The message now gives the GTIN and the remote product or variation that already has it, and the sync goes to the dead letter queue on the first attempt.
+- Do the same for a variation whose GTIN or SKU another product already uses on the remote store. The message names the variation by its SKU and gives the remote product that already has the value.
+- Fix a PHP warning ("Trying to access array offset on null") when a product deleted on the remote store was created again and the new copy was refused for a duplicate SKU or GTIN.
+
 ## 6.3.1
 
 - Sync products that refer to an image deleted from the media library, or to an ID that is not an image. The missing image is left out, as it is not shown on the main site either, and the log says which product refers to it. Before, every full sync of such a product failed with "Image attachment … has no usable URL". An image that exists but has no URL (for example, an offloaded file that cannot be reached) still stops the sync, so a storage problem never removes images from remote stores.

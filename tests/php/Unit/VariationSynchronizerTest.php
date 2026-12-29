@@ -449,4 +449,65 @@ class VariationSynchronizerTest extends WC_Multi_Store_TestCase
         ]], 100);
     }
 
+    private function partialFailure(array $result, array $sent): string
+    {
+        $method = new \ReflectionMethod(WC_Multi_Store_Variation_Synchronizer::class, 'log_batch_partial_failures');
+        try {
+            $method->invoke($this->synchronizer, $result, 100, $sent);
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
+        $this->fail('A failed batch item must throw');
+    }
+
+    public function test_duplicate_variation_gtin_names_the_variation_and_the_owner(): void
+    {
+        $message = $this->partialFailure(
+            ['update' => [['id' => 1], ['id' => 2, 'error' => ['code' => 'product_invalid_global_unique_id', 'message' => 'Невалиден или дублиран GTIN.', 'data' => ['status' => 400, 'resource_id' => 4242]]]]],
+            ['update' => [['id' => 1, 'sku' => 'V-1'], ['id' => 2, 'sku' => 'V-2', 'global_unique_id' => '5904915283587']]]
+        );
+
+        $this->assertSame('GTIN "5904915283587" is already used by another product on the remote store (remote product or variation #4242), so variation with SKU "V-2" of remote product #100 could not be saved. Fix or remove the duplicate GTIN (UPC, EAN or ISBN) on the remote store.', $message);
+    }
+
+    public function test_duplicate_variation_sku_on_create_stops_retries(): void
+    {
+        $message = $this->partialFailure(
+            ['create' => [['id' => 0, 'error' => ['code' => 'product_invalid_sku', 'message' => 'Невалиден или дублиран код.', 'data' => ['status' => 400, 'resource_id' => 31]]]]],
+            ['create' => [['sku' => 'V-9']]]
+        );
+
+        $this->assertStringStartsWith('SKU "V-9" is already used by another product on the remote store (remote product or variation #31), so variation with SKU "V-9"', $message);
+    }
+
+    public function test_duplicate_variation_gtin_held_by_the_variation_itself_names_no_owner(): void
+    {
+        $message = $this->partialFailure(
+            ['update' => [['id' => 2, 'error' => ['code' => 'product_invalid_global_unique_id', 'message' => 'x', 'data' => ['resource_id' => 2]]]]],
+            ['update' => [['id' => 2, 'global_unique_id' => '123']]]
+        );
+
+        $this->assertStringStartsWith('GTIN "123" is already used by another product on the remote store, so variation #2 of remote product #100', $message);
+    }
+
+    public function test_duplicate_variation_gtin_without_sent_data(): void
+    {
+        $message = $this->partialFailure(
+            ['update' => [['id' => 2, 'error' => ['code' => 'product_invalid_global_unique_id', 'message' => 'x']]]],
+            []
+        );
+
+        $this->assertStringStartsWith('The GTIN is already used by another product on the remote store, so a variation of remote product #100', $message);
+    }
+
+    public function test_other_variation_errors_keep_the_raw_message(): void
+    {
+        $message = $this->partialFailure(
+            ['update' => [['id' => 2, 'error' => ['code' => 'product_invalid_price', 'message' => 'Невалидна цена.']]]],
+            ['update' => [['id' => 2, 'sku' => 'V-2']]]
+        );
+
+        $this->assertSame('Batch variation update failed for parent 100 (SKU/ID: V-2): [product_invalid_price] Невалидна цена.', $message);
+    }
+
 }

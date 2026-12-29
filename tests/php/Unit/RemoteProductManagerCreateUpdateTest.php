@@ -678,6 +678,106 @@ class RemoteProductManagerCreateUpdateTest extends WC_Multi_Store_TestCase
         $this->assertStringContainsString('the product could not be saved', $result['message']);
     }
 
+    private function duplicateGtinError(int $owner): \WP_Error
+    {
+        // Shaped as the API client wraps WooCommerce's response: code, localised message, data.resource_id.
+        return new \WP_Error('client_error', 'Невалиден или дублиран GTIN, UPC, EAN или ISBN.', ['status' => 400, 'data' => [
+            'code' => 'product_invalid_global_unique_id',
+            'message' => 'Невалиден или дублиран GTIN, UPC, EAN или ISBN.',
+            'data' => ['status' => 400, 'resource_id' => $owner],
+        ]]);
+    }
+
+    public function test_duplicate_gtin_names_the_conflicting_remote_product_and_stops_retries(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn($this->duplicateGtinError(4242));
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['global_unique_id' => '5904915283587', 'status' => 'publish'], 'full_product');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('GTIN "5904915283587" is already used by another product', $result['message']);
+        $this->assertStringContainsString('(remote product or variation #4242)', $result['message']);
+        $this->assertStringContainsString('remote product #555 could not be saved', $result['message']);
+    }
+
+    public function test_duplicate_gtin_on_create_does_not_name_the_product_itself(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('create_product')->once()->andReturn($this->duplicateGtinError(0));
+
+        $result = $this->manager->create_or_update($api, $this->product(), null, ['global_unique_id' => '5904915283587'], 'full_product');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('is already used by another product on the remote store, so the product could not be saved', $result['message']);
+    }
+
+    public function test_duplicate_gtin_held_by_the_product_itself_names_no_other_product(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn($this->duplicateGtinError(555));
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['global_unique_id' => '5904915283587'], 'full_product');
+
+        $this->assertStringNotContainsString('variation #555', $result['message']);
+        $this->assertStringContainsString('remote store, so remote product #555 could not be saved', $result['message']);
+    }
+
+    public function test_duplicate_gtin_without_error_details_still_stops_retries(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn(
+            new \WP_Error('client_error', 'Невалиден или дублиран GTIN.', ['status' => 400, 'data' => ['code' => 'product_invalid_global_unique_id']])
+        );
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['status' => 'publish'], 'full_product');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringStartsWith('The GTIN is already used by another product on the remote store, so remote product #555', $result['message']);
+    }
+
+    public function test_duplicate_gtin_after_recreating_a_vanished_product(): void
+    {
+        $this->meta[100][$this->metaKey()] = 555;
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn($this->notFoundError());
+        $api->shouldReceive('get_product')->with(555)->andReturn($this->notFoundError());
+        $api->shouldReceive('get_products')->andReturn([]);
+        $api->shouldReceive('create_product')->once()->andReturn($this->duplicateGtinError(4242));
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['global_unique_id' => '5904915283587', 'status' => 'publish'], 'full_product');
+
+        $this->assertFalse($result['success']);
+        $this->assertSame('created', $result['action']);
+        $this->assertStringContainsString('(remote product or variation #4242), so the product could not be saved', $result['message']);
+    }
+
+    public function test_duplicate_sku_after_recreating_a_vanished_product(): void
+    {
+        $this->meta[100][$this->metaKey()] = 555;
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn($this->notFoundError());
+        $api->shouldReceive('get_product')->with(555)->andReturn($this->notFoundError());
+        $api->shouldReceive('get_products')->andReturn([]);
+        $api->shouldReceive('create_product')->once()->andReturn($this->duplicateSkuError());
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['sku' => 'SKU-1', 'status' => 'publish'], 'full_product');
+
+        $this->assertStringContainsString('SKU "SKU-1" is already used by another product on the remote store, so the product could not be saved', $result['message']);
+    }
+
+    public function test_invalid_gtin_format_keeps_the_remote_message(): void
+    {
+        $api = $this->api();
+        $api->shouldReceive('update_product')->once()->andReturn(
+            new \WP_Error('client_error', 'Невалиден GTIN.', ['status' => 400, 'data' => ['code' => 'product_invalid_global_unique_id_format']])
+        );
+
+        $result = $this->manager->create_or_update($api, $this->product(), ['id' => 555], ['global_unique_id' => '12X3'], 'full_product');
+
+        $this->assertSame('Невалиден GTIN.', $result['message']);
+    }
+
     public function test_other_client_errors_keep_their_own_message(): void
     {
         $api = $this->api();

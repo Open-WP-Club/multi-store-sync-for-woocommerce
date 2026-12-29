@@ -229,7 +229,7 @@ class WC_Multi_Store_Variation_Synchronizer {
                 }
 
                 // Check for partial failures in successful batch response
-                $this->log_batch_partial_failures($batch_result, $remote_parent_id);
+                $this->log_batch_partial_failures($batch_result, $remote_parent_id, $batch_data);
                 $this->validate_batch_response($batch_data, $batch_result);
                 foreach (['create', 'update'] as $operation) {
                     foreach ($batch_data[$operation] ?? [] as $index => $sent) {
@@ -343,18 +343,20 @@ class WC_Multi_Store_Variation_Synchronizer {
      *
      * @param array $batch_result Batch API response
      * @param int $remote_parent_id Remote parent product ID
+     * @param array $sent Batch that was sent, to name the variation that failed
      */
-    private function log_batch_partial_failures(array $batch_result, int $remote_parent_id): void {
+    private function log_batch_partial_failures(array $batch_result, int $remote_parent_id, array $sent = []): void {
         foreach (['create', 'update', 'delete'] as $operation) {
             if (empty($batch_result[$operation]) || !is_array($batch_result[$operation])) {
                 continue;
             }
 
-            foreach ($batch_result[$operation] as $item) {
+            foreach ($batch_result[$operation] as $index => $item) {
                 if (!empty($item['error'])) {
                     $error_msg = $item['error']['message'] ?? 'Unknown error';
                     $error_code = $item['error']['code'] ?? 'unknown';
-                    $sku = $item['sku'] ?? ($item['id'] ?? '?');
+                    $sent_item = is_array($sent[$operation][$index] ?? null) ? $sent[$operation][$index] : [];
+                    $sku = $item['sku'] ?? ($sent_item['sku'] ?? ($item['id'] ?? '?'));
 
                     $message = sprintf(
                         'Batch variation %s failed for parent %d (SKU/ID: %s): [%s] %s',
@@ -365,10 +367,50 @@ class WC_Multi_Store_Variation_Synchronizer {
                         $error_msg
                     );
                     WC_Multi_Store_Logger::write($message, 'error');
+                    $duplicate = self::duplicate_value_message($error_code, $item['error']['data'] ?? null, $sent_item, $remote_parent_id);
                     // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Caught by the sync/queue handler, stored as text, escaped by the admin views.
-                    throw new \RuntimeException($message);
+                    throw new \RuntimeException($duplicate ?? $message);
                 }
             }
         }
+    }
+
+    /**
+     * Actionable message for a variation whose SKU or GTIN another product already uses on the
+     * remote store, or null for any other error. Like the product messages it contains "is
+     * already used by another product", so the queue does not retry it: the same batch cannot
+     * succeed until somebody fixes the products on the remote store.
+     *
+     * @param mixed $data Error data of the batch item; WooCommerce puts the owner in resource_id
+     * @param array $sent_item Variation data that was sent
+     */
+    private static function duplicate_value_message(string $error_code, mixed $data, array $sent_item, int $remote_parent_id): ?string {
+        $fields = [
+            'product_invalid_global_unique_id' => ['GTIN', 'global_unique_id', ' GTIN (UPC, EAN or ISBN)'],
+            'product_invalid_sku' => ['SKU', 'sku', ''],
+            'woocommerce_rest_product_sku_unique' => ['SKU', 'sku', ''],
+        ];
+        if (!isset($fields[$error_code])) {
+            return null;
+        }
+        [$label, $key, $what] = $fields[$error_code];
+
+        $own_id = (int) ($sent_item['id'] ?? 0);
+        $owner_id = is_array($data) ? (int) ($data['resource_id'] ?? 0) : 0;
+        if ($owner_id === $own_id) {
+            $owner_id = 0;
+        }
+        $variation = ($sent_item['sku'] ?? '') !== ''
+            ? sprintf('variation with SKU "%s"', $sent_item['sku'])
+            : ($own_id > 0 ? sprintf('variation #%d', $own_id) : 'a variation');
+
+        return sprintf(
+            '%s is already used by another product on the remote store%s, so %s of remote product #%d could not be saved. Fix or remove the duplicate%s on the remote store.',
+            (string) ($sent_item[$key] ?? '') !== '' ? sprintf('%s "%s"', $label, $sent_item[$key]) : 'The ' . $label,
+            $owner_id > 0 ? sprintf(' (remote product or variation #%d)', $owner_id) : '',
+            $variation,
+            $remote_parent_id,
+            $what
+        );
     }
 }

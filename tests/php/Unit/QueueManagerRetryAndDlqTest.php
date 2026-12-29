@@ -379,6 +379,7 @@ class QueueManagerRetryAndDlqTest extends WC_Multi_Store_TestCase
             'missing on remote' => ['Product not found on remote store'],
             'no sku'            => ['Product has no SKU'],
             'duplicate sku'     => ['SKU "A-1" is already used by another product on the remote store (remote product #4242), so remote product #9 could not be saved. Fix or remove the duplicate on the remote store.'],
+            'duplicate gtin'    => ['GTIN "5904915283587" is already used by another product on the remote store (remote product or variation #4242), so remote product #9 could not be saved. Fix or remove the duplicate GTIN (UPC, EAN or ISBN) on the remote store.'],
             'embedded phrase'   => ['Error: Product has no SKU (id 4)'],
             'wrong link'        => ['Remote product lookup failed: Remote identity mismatch for local product 7 (SKU A): stored remote ID 9 has SKU B; exact SKU matches: 0. Review the product link before syncing.'],
             'duplicate remote'  => ['Remote product lookup failed: Remote SKU search did not return one exact product match'],
