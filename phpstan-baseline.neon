@@ -2,7 +2,7 @@ parameters:
 	ignoreErrors:
 		-
 			message: '#^Action callback returns array but should not return anything\.$#'
-			identifier: return.void
+			identifier: phpstanWP.hookCallback.actionReturnValue
 			count: 1
 			path: includes/action-scheduler-manager.php
 
@@ -19,12 +19,6 @@ parameters:
 			path: includes/action-scheduler-manager.php
 
 		-
-			message: '#^Unreachable statement \- code above always terminates\.$#'
-			identifier: deadCode.unreachable
-			count: 2
-			path: includes/ajax-auth-guard-trait.php
-
-		-
 			message: '#^Call to function is_array\(\) with non\-empty\-array will always evaluate to true\.$#'
 			identifier: function.alreadyNarrowedType
 			count: 1
@@ -35,6 +29,12 @@ parameters:
 			identifier: deadCode.unreachable
 			count: 4
 			path: includes/attribute-remapper.php
+
+		-
+			message: '#^Unreachable statement \- code above always terminates\.$#'
+			identifier: deadCode.unreachable
+			count: 1
+			path: includes/attribute-sync.php
 
 		-
 			message: '#^Call to function is_array\(\) with non\-empty\-array will always evaluate to true\.$#'
@@ -248,7 +248,7 @@ parameters:
 
 		-
 			message: '#^Action callback returns array but should not return anything\.$#'
-			identifier: return.void
+			identifier: phpstanWP.hookCallback.actionReturnValue
 			count: 1
 			path: includes/remote-order-sync.php
 
@@ -268,6 +268,12 @@ parameters:
 			message: '#^Unreachable statement \- code above always terminates\.$#'
 			identifier: deadCode.unreachable
 			count: 1
+			path: includes/review-sync.php
+
+		-
+			message: '#^Unreachable statement \- code above always terminates\.$#'
+			identifier: deadCode.unreachable
+			count: 1
 			path: includes/shipping-class-sync.php
 
 		-
@@ -278,13 +284,13 @@ parameters:
 
 		-
 			message: '#^Action callback returns array but should not return anything\.$#'
-			identifier: return.void
+			identifier: phpstanWP.hookCallback.actionReturnValue
 			count: 1
 			path: includes/store-health-check.php
 
 		-
 			message: '#^Action callback returns array\|null but should not return anything\.$#'
-			identifier: return.void
+			identifier: phpstanWP.hookCallback.actionReturnValue
 			count: 1
 			path: includes/store-health-check.php
 
@@ -374,6 +380,6 @@ parameters:
 
 		-
 			message: '#^Action callback returns array but should not return anything\.$#'
-			identifier: return.void
+			identifier: phpstanWP.hookCallback.actionReturnValue
 			count: 2
 			path: wc-multi-store-sync.php

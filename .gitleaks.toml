@@ -1,0 +1,16 @@
+# gitleaks settings: the default rules, minus the fake keys that the unit tests
+# and the installation guide use as examples. Real keys still get caught.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Placeholder WooCommerce keys and identifiers in tests and docs"
+regexTarget = "secret"
+regexes = [
+	'''^ck_(test_key_)?1234567890(1234567890)*$''',
+	'''^ck_(live_abcdef123456|secret123456)$''',
+	'''^cs_(test_secret|existing_secret)_1234567890(123456|1234567890)?$''',
+	'''^cs_0987654321zyxwvutsrqponmlkjihgfedcba09$''',
+	'''^wc_mss_order_debounce_\d+$''',
+	'''^wc_order_abc123$''',
+]
