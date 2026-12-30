@@ -274,7 +274,7 @@ class CacheManagerTest extends WC_Multi_Store_TestCase
     {
         $this->assertEquals('wc_mss_cache', WC_Multi_Store_Cache_Manager::CACHE_GROUP);
         $this->assertEquals(900, WC_Multi_Store_Cache_Manager::DEFAULT_EXPIRATION);
-        $this->assertEquals(604800, WC_Multi_Store_Cache_Manager::REMOTE_PRODUCT_EXPIRATION);
+        $this->assertEquals(DAY_IN_SECONDS, WC_Multi_Store_Cache_Manager::REMOTE_PRODUCT_EXPIRATION);
         $this->assertEquals(1800, WC_Multi_Store_Cache_Manager::STORE_CONFIG_EXPIRATION);
         $this->assertEquals(3600, WC_Multi_Store_Cache_Manager::TAXONOMY_EXPIRATION);
         $this->assertEquals(86400, WC_Multi_Store_Cache_Manager::NEGATIVE_CACHE_EXPIRATION);

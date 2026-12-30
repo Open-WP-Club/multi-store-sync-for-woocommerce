@@ -2,7 +2,7 @@
 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Custom table name is fixed; all filters are prepared and list ordering is validated against an allowlist.
 /**
  * Webhook Logger
- * Detailed logging for webhook events with 90-day retention
+ * Detailed logging for webhook events with 30-day default retention
  *
  * @package WC_Multi_Store_Sync
  */
@@ -24,7 +24,7 @@ class WC_Multi_Store_Webhook_Logger {
     /**
      * Default retention period in days
      */
-    const int DEFAULT_RETENTION_DAYS = 90;
+    const int DEFAULT_RETENTION_DAYS = 30;
 
     /**
      * Create the database table

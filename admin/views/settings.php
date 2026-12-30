@@ -702,7 +702,7 @@ if (!defined('ABSPATH')) {
                     </th>
                     <td>
                         <input type="number" name="webhook_log_retention_days" id="webhook_log_retention_days"
-                               value="<?php echo esc_attr(isset($webhook_settings['webhook_log_retention_days']) ? $webhook_settings['webhook_log_retention_days'] : 90); ?>"
+                               value="<?php echo esc_attr(isset($webhook_settings['webhook_log_retention_days']) ? $webhook_settings['webhook_log_retention_days'] : WC_Multi_Store_Webhook_Logger::DEFAULT_RETENTION_DAYS); ?>"
                                min="30" max="180" step="1" class="small-text" /> <?php esc_html_e('days', 'multi-store-sync-for-woocommerce'); ?>
                         <p class="description">
                             <?php esc_html_e('How long to keep webhook logs (30-180 days). Logs are automatically cleaned up daily.', 'multi-store-sync-for-woocommerce'); ?>

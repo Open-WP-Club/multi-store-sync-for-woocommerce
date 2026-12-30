@@ -146,7 +146,7 @@ class WC_Multi_Store_Config_Manager {
                 'restock_mode' => 'manual',
                 'restock_statuses' => WC_Multi_Store_Webhook_Receiver::DEFAULT_RESTOCK_STATUSES,
                 'auto_verify' => false,
-                'webhook_log_retention_days' => 90,
+                'webhook_log_retention_days' => WC_Multi_Store_Webhook_Logger::DEFAULT_RETENTION_DAYS,
             ]);
             if (($config['webhook_settings']['webhook_secret'] ?? null) === self::REDACTED || !isset($webhook['webhook_secret'])) {
                 $webhook['webhook_secret'] = $existing_webhook['webhook_secret'] ?? wp_generate_password(32, false);

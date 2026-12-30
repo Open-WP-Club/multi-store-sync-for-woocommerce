@@ -708,7 +708,7 @@ class WC_Multi_Store_Settings_Integration extends WC_Settings_Page {
             'restock_mode' => $select_value('restock_mode', ['manual', 'off'], 'manual'),
             'restock_statuses' => $restock_statuses,
             'auto_verify' => isset($post['auto_verify']),
-            'webhook_log_retention_days' => max(30, min(180, intval($post['webhook_log_retention_days'] ?? 90))),
+            'webhook_log_retention_days' => max(30, min(180, intval($post['webhook_log_retention_days'] ?? WC_Multi_Store_Webhook_Logger::DEFAULT_RETENTION_DAYS))),
         ];
 
         update_option('wc_multi_store_sync_webhook_settings', $webhook_settings);

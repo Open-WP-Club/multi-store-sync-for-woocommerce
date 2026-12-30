@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## 6.3.4
+
+- Keep less in the database:
+  - remote products and variations are cached for 1 day instead of 7, without the REST `_links` every product carries. Without a persistent object cache, weekly verification used to keep a copy of each remote catalog in `wp_options`;
+  - daily maintenance deletes the plugin's completed and canceled Action Scheduler actions, and their logs, after 7 days instead of Action Scheduler's 30. The queue runs every minute, so that alone was more than 40,000 actions;
+  - daily maintenance deletes conflicts resolved more than 90 days ago. Open conflicts are kept.
+- Honour the Webhook Log Retention setting. Daily maintenance always deleted webhook logs after 30 days, whatever the setting said. The default is now 30 days, as before in practice.
+
 ## 6.3.3
 
 - Sync products whose image exists in the media library but has no file, as an import whose download failed leaves behind. The image is left out and the log names the product, instead of every full sync failing with "Image attachment … has no usable URL". An image that has a file but no URL still stops the sync.

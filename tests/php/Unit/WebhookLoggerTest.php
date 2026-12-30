@@ -34,7 +34,7 @@ class WebhookLoggerTest extends WC_Multi_Store_TestCase
 
     public function test_default_retention_days(): void
     {
-        $this->assertEquals(90, WC_Multi_Store_Webhook_Logger::DEFAULT_RETENTION_DAYS);
+        $this->assertEquals(30, WC_Multi_Store_Webhook_Logger::DEFAULT_RETENTION_DAYS);
     }
 
     public function test_table_name_constant(): void
