@@ -530,16 +530,16 @@
         },
         {
             "name": "openwpclub/dev-tools",
-            "version": "v1.3.2",
+            "version": "v1.3.3",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Open-WP-Club/dev-tools",
-                "reference": "f0cd2e5b974812f662197166b3488e3948570489"
+                "reference": "cd133c4dd0249361104b2734b8e4edd2ce60a7f1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Open-WP-Club/dev-tools/zipball/f0cd2e5b974812f662197166b3488e3948570489",
-                "reference": "f0cd2e5b974812f662197166b3488e3948570489",
+                "url": "https://api.github.com/repos/Open-WP-Club/dev-tools/zipball/cd133c4dd0249361104b2734b8e4edd2ce60a7f1",
+                "reference": "cd133c4dd0249361104b2734b8e4edd2ce60a7f1",
                 "shasum": ""
             },
             "require": {
@@ -579,7 +579,7 @@
                 "phpstan",
                 "wordpress"
             ],
-            "time": "2026-12-30T10:18:02+00:00"
+            "time": "2026-12-30T10:32:19+00:00"
         },
         {
             "name": "phar-io/manifest",
