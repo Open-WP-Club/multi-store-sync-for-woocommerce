@@ -832,7 +832,7 @@ Create a status page showing:
 
 ### 4. Maintenance
 
-- Action Scheduler auto-cleans completed actions after 30 days
+- Daily maintenance deletes this plugin's completed and canceled actions (group `wc_multi_store_sync`) after 7 days; Action Scheduler's own 30-day cleanup still covers other plugins' actions
 - Review failed actions regularly
 - Keep WooCommerce updated (includes Action Scheduler updates)
 - Document any custom modifications

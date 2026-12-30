@@ -586,6 +586,32 @@ class WC_Multi_Store_Conflict_Detector {
     }
 
     /**
+     * Delete conflicts that were resolved more than $days ago.
+     * Unresolved conflicts are kept however old they are: they await review.
+     *
+     * @return int Number of rows deleted
+     */
+    public static function cleanup_resolved(int $days = 90): int {
+        global $wpdb;
+
+        if ($days < 1) {
+            return 0;
+        }
+
+        $table_name = $wpdb->prefix . self::LOG_TABLE;
+        // resolved_at is written with current_time('mysql'), so compare in site time.
+        $cutoff = wp_date('Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS);
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Retention delete on the plugin's custom conflict table.
+        $deleted = $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$table_name} WHERE resolved = 1 AND resolved_at IS NOT NULL AND resolved_at < %s",
+            $cutoff
+        ));
+
+        return max(0, (int) $deleted);
+    }
+
+    /**
      * Clear the entire conflict log
      */
     public static function clear_log(): void {

@@ -54,6 +54,20 @@ class WC_Multi_Store_Action_Scheduler_Manager {
     const string ACTION_HOOK_MAINTENANCE = 'wc_multi_store_sync_daily_maintenance';
 
     /**
+     * Days to keep this plugin's finished actions. Action Scheduler keeps
+     * every finished action for 30 days, and the queue runs every minute.
+     */
+    const int FINISHED_ACTION_RETENTION_DAYS = 7;
+
+    /**
+     * Finished actions deleted per query, and the most queries per status per
+     * run: at most 10,000 a day, so a 30-day backlog clears within a few days
+     * without one maintenance run outlasting PHP's time limit.
+     */
+    const int FINISHED_ACTION_BATCH = 500;
+    const int FINISHED_ACTION_MAX_BATCHES = 10;
+
+    /**
      * Initialize the Action Scheduler manager
      */
     public function __construct() {
@@ -251,9 +265,9 @@ class WC_Multi_Store_Action_Scheduler_Manager {
                 $results['history'] = $history_cleaned;
             }
 
-            // 3. Clean up old webhook logs (> 30 days)
+            // 3. Clean up old webhook logs (configured retention, 30 days by default)
             if (class_exists('WC_Multi_Store_Webhook_Logger')) {
-                $webhook_cleaned = WC_Multi_Store_Webhook_Logger::cleanup_old_logs(30);
+                $webhook_cleaned = WC_Multi_Store_Webhook_Logger::cleanup_old_logs();
                 $results['webhook_logs'] = $webhook_cleaned;
             }
 
@@ -301,10 +315,18 @@ class WC_Multi_Store_Action_Scheduler_Manager {
                 $results['dead_letter_queue'] = $dead_letter_cleaned;
             }
 
+            // 11. Clean up resolved conflicts (> 90 days); open ones stay for review
+            if (class_exists('WC_Multi_Store_Conflict_Detector')) {
+                $results['conflicts'] = WC_Multi_Store_Conflict_Detector::cleanup_resolved(90);
+            }
+
+            // 12. Delete this plugin's finished Action Scheduler actions and their logs
+            $results['finished_actions'] = self::cleanup_finished_actions();
+
             $duration = round(microtime(true) - $start_time, 2);
 
             WC_Multi_Store_Logger::write(sprintf(
-                'Daily maintenance completed in %ss: Queue=%d, History=%d, Webhooks=%d, Reports=%d, Stock=%d, Audit=%d, Transients=%d, TermCache=%s, ApiUsage=%d, DeadLetter=%d',
+                'Daily maintenance completed in %ss: Queue=%d, History=%d, Webhooks=%d, Reports=%d, Stock=%d, Audit=%d, Transients=%d, TermCache=%s, ApiUsage=%d, DeadLetter=%d, Conflicts=%d, FinishedActions=%d',
                 $duration,
                 $results['queue'] ?? 0,
                 $results['history'] ?? 0,
@@ -315,7 +337,9 @@ class WC_Multi_Store_Action_Scheduler_Manager {
                 $results['transients'] ?? 0,
                 $results['term_cache'] ?? 'skipped',
                 $results['api_usage'] ?? 0,
-                $results['dead_letter_queue'] ?? 0
+                $results['dead_letter_queue'] ?? 0,
+                $results['conflicts'] ?? 0,
+                $results['finished_actions']
             ));
         } catch (\Throwable $e) {
             WC_Multi_Store_Logger::write(sprintf(
@@ -327,6 +351,59 @@ class WC_Multi_Store_Action_Scheduler_Manager {
         }
 
         return $results;
+    }
+
+    /**
+     * Delete this plugin's completed and canceled actions older than the
+     * retention window. The store also deletes each action's log rows.
+     *
+     * Only the plugin's own group is touched: other plugins keep Action
+     * Scheduler's default retention. Pending, running and failed actions stay.
+     *
+     * @return int Number of actions deleted
+     */
+    public static function cleanup_finished_actions(int $days = self::FINISHED_ACTION_RETENTION_DAYS): int {
+        if (!self::is_available() || !class_exists('ActionScheduler_Store') || $days < 1) {
+            return 0;
+        }
+
+        $store = ActionScheduler::store();
+        $cutoff = new DateTime('@' . (time() - $days * DAY_IN_SECONDS));
+        $deleted = 0;
+
+        foreach ([ActionScheduler_Store::STATUS_COMPLETE, ActionScheduler_Store::STATUS_CANCELED] as $status) {
+            for ($batch = 0; $batch < self::FINISHED_ACTION_MAX_BATCHES; $batch++) {
+                $ids = $store->query_actions([
+                    'group' => self::ACTION_GROUP,
+                    'status' => $status,
+                    'modified' => $cutoff,
+                    'modified_compare' => '<=',
+                    'per_page' => self::FINISHED_ACTION_BATCH,
+                    'orderby' => 'none',
+                ]);
+                if (!is_array($ids) || $ids === []) {
+                    break;
+                }
+
+                $batch_deleted = 0;
+                foreach ($ids as $id) {
+                    try {
+                        $store->delete_action($id);
+                        $batch_deleted++;
+                    } catch (\Throwable $e) {
+                        WC_Multi_Store_Logger::write(sprintf('Failed to delete finished action %d: %s', (int) $id, $e->getMessage()), 'warning');
+                    }
+                }
+                $deleted += $batch_deleted;
+
+                // A batch where nothing could be deleted would return the same rows again.
+                if ($batch_deleted === 0 || count($ids) < self::FINISHED_ACTION_BATCH) {
+                    break;
+                }
+            }
+        }
+
+        return $deleted;
     }
 
     /**

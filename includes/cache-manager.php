@@ -28,10 +28,13 @@ class WC_Multi_Store_Cache_Manager {
     const int DEFAULT_EXPIRATION = 900;
 
     /**
-     * Remote product cache expiration: 1 week (WEEK_IN_SECONDS)
-     * Cached until weekly verification - if verification passes, cache is refreshed
+     * Remote product cache expiration: 1 day (DAY_IN_SECONDS)
+     * Without a persistent object cache every entry is a wp_options row holding
+     * a whole REST product, and weekly verification refreshes one per product
+     * per store, so a week-long TTL kept a copy of every remote catalog.
+     * A miss only costs one lookup request.
      */
-    const int REMOTE_PRODUCT_EXPIRATION = 604800;
+    const int REMOTE_PRODUCT_EXPIRATION = 86400;
 
     /**
      * Negative cache expiration: 24 hours
@@ -110,7 +113,22 @@ class WC_Multi_Store_Cache_Manager {
             $match_by,
         ]);
 
-        return set_transient($cache_key, $product_data, self::REMOTE_PRODUCT_EXPIRATION);
+        return set_transient($cache_key, self::slim_remote_payload($product_data), self::REMOTE_PRODUCT_EXPIRATION);
+    }
+
+    /**
+     * Drop REST hypermedia links before caching a product or a variation list.
+     * Nothing reads `_links`, and every product and variation carries them.
+     */
+    public static function slim_remote_payload(mixed $data): mixed {
+        if (!is_array($data)) {
+            return $data;
+        }
+        if (array_is_list($data)) {
+            return array_map(static fn($item) => is_array($item) ? self::slim_remote_payload($item) : $item, $data);
+        }
+        unset($data['_links']);
+        return $data;
     }
 
     /**
@@ -199,7 +217,7 @@ class WC_Multi_Store_Cache_Manager {
         ]);
 
         // Refresh cache with updated data and reset expiration
-        return set_transient($cache_key, $product_data, self::REMOTE_PRODUCT_EXPIRATION);
+        return set_transient($cache_key, self::slim_remote_payload($product_data), self::REMOTE_PRODUCT_EXPIRATION);
     }
 
     /**
@@ -238,7 +256,7 @@ class WC_Multi_Store_Cache_Manager {
             return delete_transient($cache_key);
         }
 
-        return set_transient($cache_key, $variations, self::REMOTE_PRODUCT_EXPIRATION);
+        return set_transient($cache_key, self::slim_remote_payload($variations), self::REMOTE_PRODUCT_EXPIRATION);
     }
 
     /**
