@@ -4,25 +4,29 @@
     "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "homepage": "https://openwpclub.com/plugins/multi-store-sync-for-woocommerce/",
-    "support": {
-        "issues": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/issues",
-        "source": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce"
-    },
     "require": {
         "php": ">=8.3",
         "psr/log": "^3.0"
     },
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/Open-WP-Club/dev-tools",
+            "no-api": true
+        }
+    ],
     "require-dev": {
-        "phpunit/phpunit": "^13.5.4",
         "brain/monkey": "^2.8",
         "mockery/mockery": "^1.6",
+        "openwpclub/dev-tools": "^1.1",
         "php-parallel-lint/php-parallel-lint": "^1.4",
-        "phpstan/phpstan": "^2.4",
-        "phpstan/extension-installer": "^1.4.4",
-        "szepeviktor/phpstan-wordpress": "^2.0.5",
         "php-stubs/woocommerce-stubs": "^11.3.1",
         "php-stubs/wp-cli-stubs": "^3.0",
+        "phpstan/extension-installer": "^1.4.4",
+        "phpstan/phpstan": "^2.4",
+        "phpunit/phpunit": "^13.5.4",
         "squizlabs/php_codesniffer": "^3.13",
+        "szepeviktor/phpstan-wordpress": "^2.0.5",
         "wp-coding-standards/wpcs": "^3.4"
     },
     "autoload": {
@@ -33,6 +37,13 @@
     "autoload-dev": {
         "psr-4": {
             "WC_Multi_Store_Sync\\Tests\\": "tests/php/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true,
+            "phpstan/extension-installer": true,
+            "digitalrevolution/php-codesniffer-baseline": true
         }
     },
     "scripts": {
@@ -53,25 +64,19 @@
         "lint": "parallel-lint --exclude vendor --exclude node_modules .",
         "phpstan": "phpstan analyse --memory-limit=2G",
         "phpcs": "phpcs",
-        "check": [
-            "@lint",
-            "@phpstan",
-            "@phpcs",
-            "@test",
-            "npm test --silent"
-        ],
+        "check": "owc-check",
         "post-install-cmd": [
-            "[ ! -d .git ] || git config core.hooksPath .githooks"
+            "[ ! -d .git ] || git config core.hooksPath .githooks",
+            "test ! -f vendor/bin/owc-hooks || vendor/bin/owc-hooks install"
         ],
         "post-update-cmd": [
-            "[ ! -d .git ] || git config core.hooksPath .githooks"
+            "[ ! -d .git ] || git config core.hooksPath .githooks",
+            "test ! -f vendor/bin/owc-hooks || vendor/bin/owc-hooks install"
         ]
     },
-    "config": {
-        "allow-plugins": {
-            "dealerdirect/phpcodesniffer-composer-installer": true,
-            "phpstan/extension-installer": true
-        }
+    "support": {
+        "issues": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce/issues",
+        "source": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce"
     },
     "scripts-descriptions": {
         "check": "Run the CI checks: syntax, PHPStan, PHPCS, PHPUnit and the JS tests.",

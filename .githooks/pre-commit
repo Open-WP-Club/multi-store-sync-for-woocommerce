@@ -1,0 +1,11 @@
+#!/bin/sh
+# Installed by openwpclub/dev-tools (owc-hooks).
+# Runs the Open WP Club checks before every pre-commit. Skip once with --no-verify
+# or OWC_SKIP_PRECOMMIT=1; remove with vendor/bin/owc-hooks uninstall.
+[ -n "$OWC_SKIP_PRECOMMIT" ] && exit 0
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if [ ! -x vendor/bin/owc-check ]; then
+	echo "owc-check is not installed: run composer install. Skipping the checks." >&2
+	exit 0
+fi
+OWC_HOOK=pre-commit exec vendor/bin/owc-check --staged
