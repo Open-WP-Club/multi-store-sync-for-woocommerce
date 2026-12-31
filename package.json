@@ -18,7 +18,7 @@
   },
   "homepage": "https://github.com/Open-WP-Club/multi-store-sync-for-woocommerce#readme",
   "dependencies": {
-    "chart.js": "^4.6.3"
+    "chart.js": "^4.6.4"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
